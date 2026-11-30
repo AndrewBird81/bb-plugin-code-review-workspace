@@ -65,6 +65,8 @@ function setup(folder: Folder = { files: [{ path: "src/a.ts", body: BODY }] }, t
   /** The PR as gh pr view gives it. */
   const view: Record<string, unknown> = { number: 7, title: "Snooze flaky checks for a day", author: { login: "me" }, baseRefName: "main", headRefName: "feat/qa", url: "https://github.com/acme/api/pull/7", headRefOid: "c0ffee", state: "OPEN" };
   const runGh = vi.fn(async (args: string[]) => {
+    // The repo's open PRs, read for a stacked branch's parent, are a read of their own: none open here.
+    if (args[0] === "pr" && args[1] === "list") return { code: 0, stderr: "", stdout: "[]" };
     ghCalls.push(args);
     if (args[0] === "pr" && args[1] === "view") return { code: 0, stderr: "", stdout: JSON.stringify(view) };
     if (args[0] === "pr" && args[1] === "diff") return { code: 0, stderr: "", stdout: PR_DIFF };
@@ -100,7 +102,7 @@ test("three subagents sharing their thread's id make one review of the folder, a
   const review = reviews[0]!;
   expect(review).toMatchObject({ kind: "ref", gitRef: "feat/qa", title: "Snooze flaky checks", projectId: "proj_api", sourceThreadId: "main" });
   expect(review.cwd).toBeUndefined();
-  expect(review.feature).toEqual({ environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feat/qa", baseRef: "main", mergeBaseRef: expect.stringMatching(/^[0-9a-f]{40}$/), repo: "acme/api", pausedOn: null, changedFiles: null });
+  expect(review.feature).toEqual({ environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feat/qa", baseRef: "main", mergeBaseRef: expect.stringMatching(/^[0-9a-f]{40}$/), repo: "acme/api", baseFrom: "automatic", baseNotice: null, pausedOn: null, changedFiles: null });
   expect(review.mainThread).toMatchObject({ threadId: "main", environmentId: "env1", origin: "adopted" });
   expect(changedFiles(await s.store.patch(key))).toEqual(["src/a.ts"]);
   await vi.waitFor(() => expect(s.spawns).toHaveLength(1));

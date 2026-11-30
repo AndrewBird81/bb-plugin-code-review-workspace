@@ -15,15 +15,13 @@ import { z } from "zod";
 import { ensureGitHeaders } from "./patch";
 import { machineStatus } from "./machines";
 import type { FeatureReview } from "./store";
-import { isSecretPath, symlinkTarget, type HiddenFile } from "../lib/folder-files";
+import { DETACHED, isSecretPath, symlinkTarget, type HiddenFile } from "../lib/folder-files";
 import type { runGh } from "./gh";
 
 export const GIT_PLUGIN = "bb--git";
-/** The branch a detached folder's review is keyed by when no branch is at its HEAD: the folder itself. */
-export const DETACHED = "@detached";
 type Environment = Awaited<ReturnType<BbPluginApi["sdk"]["environments"]["get"]>>;
 
-export { flaggedFileNotice, hiddenFileNotice, isSecretPath, type HiddenFile } from "../lib/folder-files";
+export { DETACHED, flaggedFileNotice, hiddenFileNotice, isSecretPath, type HiddenFile } from "../lib/folder-files";
 
 export type FeatureDiff =
   | {
@@ -293,7 +291,8 @@ export async function featureBase(bb: BbPluginApi, env: Environment, repo: strin
     return { base: lastSha!, named: name, from, notice: `${name} is gone from the folder, merged or deleted, so the diff is against ${lastSha!.slice(0, 7)}, where the branch left it when the review last read it. Choose another base with \`bb review --base <ref>\` or Diff options’ Base.` };
   };
   /** `kept`, or what's read for it once it's gone. */
-  const keep = async (kept: string, from: BaseFrom): Promise<FoundBase | null> => await there(kept) ? { base: kept, named: kept, from } : atLast(kept, from);
+  // A commit asked for, as a PR's head for Not pushed yet, is read as it is: never swapped for another base.
+  const keep = async (kept: string, from: BaseFrom): Promise<FoundBase | null> => isSha(kept) || await there(kept) ? { base: kept, named: kept, from } : atLast(kept, from);
   if (repo) {
     const pr = options.detached ? await headPr(gh, repo, options.detached.branch) ?? "absent" : await branchPr(bb, env.id);
     if (pr && pr !== "absent") return { base: pr.baseRefName, named: pr.baseRefName, from: "pr", pr };
@@ -336,7 +335,7 @@ type Opened = FoundBase & { env: Environment; offline: () => FolderUnread };
  * A folder to read: `baseRef` the last read's base and `mergeBaseRef` where the branch left it, `chosenBase` one it
  * must be against unless the branch has a PR; `detached`, a folder read at its detached HEAD, keyed by `branch`.
  */
-type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo"> & { baseRef?: string; mergeBaseRef?: string; chosenBase?: string; branch?: string; workBranch?: string; detached?: boolean };
+type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo" | "detached"> & { baseRef?: string; mergeBaseRef?: string; chosenBase?: string; branch?: string; workBranch?: string };
 
 /**
  * The folder, ready to read: ready on a connected machine, on the review's `branch` when one's given, and its base;

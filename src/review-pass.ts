@@ -421,7 +421,7 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     if (pass.state === "stopped") return { ...receipt, state: "stopped" };
     // The review may not have read its folder or PR since: never present the pass as current unchecked.
     if (review.feature && review.kind === "ref") {
-      const live = await readForGuide(bb, review);
+      const live = await readForGuide(bb, review, deps.gh.runGh);
       if (!live || "error" in live) return { error: live?.error ?? "Couldn't check the folder's diff against the pass." };
       if (await store.patch(key) !== withoutNul(ensureGitHeaders(live.patch))) return { ...receipt, state: "stale" };
     } else if (review.kind === "pr" && review.number && review.repo) {

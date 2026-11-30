@@ -64,7 +64,7 @@ async function rerun(deps: Deps, targetKey: string, options: { notify?: boolean;
     }
   } else if (m.feature && m.kind === "ref") {
     // A folder's review reads its folder, on whichever machine it's on, and keeps what it read with the guide.
-    const read = await readForGuide(deps.bb, m);
+    const read = await readForGuide(deps.bb, m, deps.gh.runGh);
     if (!read || "error" in read) return { ok: false, error: read?.error ?? "Review has no re-runnable target." };
     patch = read.patch;
     saveRead = read.save;
