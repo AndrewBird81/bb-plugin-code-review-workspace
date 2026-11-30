@@ -5,6 +5,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { distinguish, reviewIdentity, type ReviewIdentity, type ReviewPlace } from "../lib/review-identity";
 import { machineStatus } from "./machines";
 import type { ReviewMeta } from "./store";
+import type { AsyncStore } from "./store-queue";
 
 /** What bb says that a local review's place needs: each project's repository, and the bb server's name. */
 export interface PlaceFacts { repos: ReadonlyMap<string, string>; machine?: string }
@@ -73,4 +74,42 @@ export function reviewPlaces(facts: PlaceFacts, reviews: readonly ReviewMeta[]):
 /** `review`'s identity among `reviews`, your list; `guideTitle` names a local review that has no name (lib/review-identity.ts). */
 export function identityIn(facts: PlaceFacts, reviews: readonly ReviewMeta[], review: ReviewMeta, guideTitle?: string | null): ReviewIdentity {
   return reviewIdentity({ ...review, place: reviewPlaces(facts, [...reviews.filter((other) => other.targetKey !== review.targetKey), review]).get(review.targetKey) }, guideTitle);
+}
+
+/** A project as bb lists it, with its checkouts. */
+interface RepoProject { id: string; sources: Array<{ hostId: string; path: string; isDefault: boolean }> }
+const repoProjects = new WeakMap<BbPluginApi, { at: number; projects: Promise<Array<RepoProject & { repo: string | null }>> }>();
+
+/**
+ * The BB project of a PR's repo, `owner/name`: the one whose remote names it, one with a checkout first, then the
+ * lowest id. Null when none does, or bb can't list them.
+ */
+export async function repoProject(bb: BbPluginApi, repo: string | null | undefined): Promise<RepoProject | null> {
+  if (!repo) return null;
+  let cached = repoProjects.get(bb);
+  if (!cached || Date.now() - cached.at >= FRESH_MS) {
+    const projects = answer(async () => (await bb.sdk.projects.list({ includePersonal: true })).map((project) => ({
+      id: project.id, repo: remoteRepo(project.gitRemoteUrl), sources: (project as { sources?: RepoProject["sources"] }).sources ?? [],
+    })), []);
+    repoProjects.set(bb, cached = { at: Date.now(), projects });
+  }
+  const found = (await cached.projects).filter((project) => project.repo?.toLowerCase() === repo.toLowerCase())
+    .sort((a, b) => Number(b.sources.length > 0) - Number(a.sources.length > 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return found[0] ?? null;
+}
+
+/**
+ * A PR's review moves to its repo's project (repoProject), so the threads it starts start there; one of no project's
+ * repo stays where it is. Returns the review's project now.
+ */
+export async function settleProject(bb: BbPluginApi, store: AsyncStore, targetKey: string): Promise<string | undefined> {
+  const review = await store.getReview(targetKey);
+  if (!review || review.kind !== "pr" || !review.repo) return review?.projectId;
+  const project = await repoProject(bb, review.repo);
+  if (!project || project.id === review.projectId) return review.projectId;
+  await store.exclusive(async (tx) => {
+    const now = await tx.getReview(targetKey);
+    if (now && now.projectId !== project.id) await tx.saveReview({ ...now, projectId: project.id });
+  });
+  return project.id;
 }
