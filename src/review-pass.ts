@@ -9,6 +9,7 @@ import { z } from "zod";
 import { withoutNul } from "./db/sql";
 import { isLocal, isSummary, SEVERITIES, type Severity } from "./draft";
 import { readForGuide, updateFeature } from "./feature-review";
+import { settleProject } from "./review-places";
 import { ensureGitHeaders } from "./patch";
 import { refusedFromAgents } from "./relays";
 import { localDiffChanged, rerunReview, upToDate } from "./rereview";
@@ -134,6 +135,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
 
   /** Start a pass, or return the pending one on the same diff. `subscriber` gets the receipt. */
   async function startPass(key: string, { subscriber, force = false }: { subscriber?: string; force?: boolean } = {}): Promise<{ pass: ReviewPass; reused?: true } | { error: string }> {
+    // A pass's threads start in the PR's repo's project.
+    await settleProject(bb, store, key);
     const review = await store.getReview(key);
     if (!review) return { error: "This review no longer exists." };
     if (review.mergedInto) return { error: "This review was merged into another review. Start the pass there." };

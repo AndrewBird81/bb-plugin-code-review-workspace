@@ -17,6 +17,7 @@ import { homeShort, mainThreadState } from "./feature-review";
 import { diffFilesHead } from "./env-diff";
 import { pruneDiffs } from "./feedback-view";
 import { machineStatus } from "./machines";
+import { settleProject } from "./review-places";
 import { localSendKey, sendKey } from "../lib/send-baseline";
 import { NOT_PUSHED } from "../lib/push";
 import { inlineCode } from "./untrusted";
@@ -345,6 +346,8 @@ export async function send(deps: Deps, targetKey: string, picked: readonly Comme
   const { bb, store } = deps;
   // A comment Submit is posting now can't go to the thread too.
   if (deps.submitReview?.submitting(targetKey)) throw new Error("Submitting this review; try again in a moment.");
+  // A thread it starts starts in the PR's repo's project.
+  await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) throw new Error("This review no longer exists.");
   const github = [...new Set(add.github ?? [])];
@@ -575,6 +578,7 @@ export async function setMainThread(deps: Deps, targetKey: string, threadId: str
  */
 export async function startMainThread(deps: Deps, targetKey: string): Promise<{ ok: boolean; error?: string }> {
   const { bb, store } = deps;
+  await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) return { ok: false, error: "This review no longer exists." };
   const fresh = freshPlace(review);

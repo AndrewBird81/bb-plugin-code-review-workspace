@@ -497,3 +497,14 @@ test("a fixer that fails for another reason gives BB's words, not a fetch of the
   const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
   expect(failed).toEqual({ ok: false, error: "Couldn’t start the thread: HTTP 400: hostId is required unless workspace.type is personal." });
 });
+
+test("an existing PR's review opened from another project moves to its repo's project when it starts a thread, which starts there", async () => {
+  const p = await ownPr();
+  p.harness.sdk.stub("projects.list", async () => [
+    { id: "p1", kind: "personal", gitRemoteUrl: null, sources: [] },
+    { id: "p_web", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [{ hostId: "host_max", path: "/Users/me/src/web", isDefault: true }] },
+  ]);
+  expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" })).toMatchObject({ ok: true });
+  expect(p.calls("threads.spawn")[0]).toMatchObject({ projectId: "p_web" });
+  expect((await p.store.getReview("pr-1"))?.projectId).toBe("p_web");
+});

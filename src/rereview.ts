@@ -10,6 +10,7 @@ import { mayRunUnattended } from "../lib/trust";
 import { existsSync } from "node:fs";
 import type { AsyncStore } from "./store-queue";
 import { readForGuide } from "./feature-review";
+import { settleProject } from "./review-places";
 
 interface Deps {
   bb: BbPluginApi; store: AsyncStore;
@@ -33,6 +34,8 @@ export async function rerunReview(deps: Deps, targetKey: string, options: { noti
 }
 
 async function rerun(deps: Deps, targetKey: string, options: { notify?: boolean; unattended?: boolean }): Promise<{ ok: boolean; error?: string }> {
+  // Rebuilt, a PR's review moves to its repo's project, where its guide writer starts.
+  await settleProject(deps.bb, deps.store, targetKey);
   const m = await deps.store.getReview(targetKey);
   if (!m || !m.projectId) return { ok: false, error: "Unknown review or missing project." };
   const unavailable = await guideWriterUnavailable(deps.bb, deps.store);

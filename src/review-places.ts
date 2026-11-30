@@ -90,8 +90,10 @@ export async function repoProject(bb: BbPluginApi, repo: string | null | undefin
   if (!cached || Date.now() - cached.at >= FRESH_MS) {
     const projects = answer(async () => (await bb.sdk.projects.list({ includePersonal: true })).map((project) => ({
       id: project.id, repo: remoteRepo(project.gitRemoteUrl), sources: (project as { sources?: RepoProject["sources"] }).sources ?? [],
-    })), []);
-    repoProjects.set(bb, cached = { at: Date.now(), projects });
+    })), null);
+    // A list bb couldn't give is asked for again next time.
+    const kept = { at: Date.now(), projects: projects.then((list) => { if (!list) repoProjects.delete(bb); return list ?? []; }) };
+    repoProjects.set(bb, cached = kept);
   }
   const found = (await cached.projects).filter((project) => project.repo?.toLowerCase() === repo.toLowerCase())
     .sort((a, b) => Number(b.sources.length > 0) - Number(a.sources.length > 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

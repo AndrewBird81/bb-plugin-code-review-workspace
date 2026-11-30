@@ -488,3 +488,13 @@ test("a local review's start names it by its repository, from its project's remo
   const local = (await store.listReviews())[0]!;
   expect(res.stdout).toMatch(new RegExp(`^Review started for web:feat/x \\(${local.targetKey}\\)\\. `));
 });
+
+test("bb review of a PR from another project's thread puts the review in the repo's project", async () => {
+  const { bb } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: {
+    projects: { list: async () => [{ id: "proj_personal", kind: "personal", gitRemoteUrl: null, sources: [] }, { id: "proj_web", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [] }] },
+    threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {} },
+  } });
+  const store = testStore(bb);
+  expect(await runReviewCommand({ bb, store, gh }, [url], { projectId: "proj_personal", cwd: laptop })).toMatchObject({ exitCode: 0 });
+  expect((await store.getReview(key))?.projectId).toBe("proj_web");
+});

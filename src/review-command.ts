@@ -17,7 +17,7 @@ import {
 } from "./gh";
 import type { AsyncStore } from "./store-queue";
 import { defaultName, NAME_LIMIT } from "../lib/review-name";
-import { identityIn, placeFacts, type PlaceFacts } from "./review-places";
+import { identityIn, placeFacts, repoProject, type PlaceFacts } from "./review-places";
 import { runFeatureCommand } from "./feature-review";
 
 interface Deps {
@@ -180,6 +180,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     const current = !!existing && !building && await upToDate(tx, existing, meta.headSha, patch);
     if (building || current) {
       if (existing!.userArchivedAt) await tx.setLifecycle(key, { userArchivedAt: null });
+      if (existing!.projectId !== meta.projectId) await tx.saveReview({ ...existing!, projectId: meta.projectId });
     } else if (existing) {
       await recordPrState(tx, key, prState);
       run = await rebuildReview(deps, tx, meta, patch, { unattended });
@@ -190,7 +191,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
       await recordPrState(tx, key, prState);
       await tx.unignoreDiscovery(key);
       // The panel refetches on the realtime signal.
-      run = await beginGuide(deps.bb, tx, deps.store, key, ctx.projectId!, { unattended });
+      run = await beginGuide(deps.bb, tx, deps.store, key, meta.projectId, { unattended });
     }
 
     // A link to the review where BB has an address for its app.
@@ -256,6 +257,8 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
       return { exitCode: 1, stderr: error instanceof Error ? error.message : "Couldn't load the PR." };
     }
     const { pr } = snapshot;
+    // A PR's review belongs to its repo's project, wherever it was run from; none: the caller's.
+    meta.projectId = (await repoProject(deps.bb, repo))?.id ?? ctx.projectId;
     Object.assign(meta, {
       number: target.number, repo, title: pr.title, author: pr.author?.login,
       base: pr.baseRefName, head: pr.headRefName, url: pr.url, gitRef: `${pr.baseRefName}...${pr.headRefName}`,
