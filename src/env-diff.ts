@@ -3,8 +3,11 @@
 // 1. the base of the branch's PR, when it has one, as GitHub diffs it;
 // 2. else the base you chose for the review (`bb review --base`, Diff options' Base);
 // 3. else, of bb's merge base for the folder (`mergeBaseBranch`, what a worktree was made from), the branch it was made
-//    from (`baseBranch`), its default branch and their copies on origin, the one the branch left last: the fewest
-//    commits since it, so a local main not pulled lately doesn't show what's merged since as new.
+//    from (`baseBranch`), its default branch and their copies on origin, and the heads of the repo's open PRs the
+//    folder's head is built on (a stacked branch's parent), the one the branch left last: the fewest commits since it,
+//    so a local main not pulled lately doesn't show what's merged since as new.
+// A base that's gone from the folder, as a parent branch squash-merged and deleted, gives way to the commit the review
+// last read it at, while the folder's head still has it, and the review says so.
 // Secret-looking untracked files, binaries and huge diffs stay out of the patch, so out of the store and away from
 // agents, until the reviewer includes them. Tracked (committed or staged) secret-looking files show, flagged.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -13,8 +16,11 @@ import { ensureGitHeaders } from "./patch";
 import { machineStatus } from "./machines";
 import type { FeatureReview } from "./store";
 import { isSecretPath, symlinkTarget, type HiddenFile } from "../lib/folder-files";
+import type { runGh } from "./gh";
 
 export const GIT_PLUGIN = "bb--git";
+/** The branch a detached folder's review is keyed by when no branch is at its HEAD: the folder itself. */
+export const DETACHED = "@detached";
 type Environment = Awaited<ReturnType<BbPluginApi["sdk"]["environments"]["get"]>>;
 
 export { flaggedFileNotice, hiddenFileNotice, isSecretPath, type HiddenFile } from "../lib/folder-files";
@@ -32,6 +38,10 @@ export type FeatureDiff =
     /** What the diff is against, as the folder names it (a branch, or a commit), and where the branch left it. */
     base: string;
     mergeBaseRef: string;
+    /** Where the base came from: the branch's PR, the base you chose, or the automatic one. */
+    baseFrom: BaseFrom;
+    /** The base is gone from the folder, and what the diff is against instead; null when it's there. */
+    baseNotice: string | null;
     /** Why the diff is incomplete, for the review to say; null when it's whole. */
     notice: string | null;
     /** The branch's PR, as bb's GitHub PR status plugin said; absent for none, or when it couldn't say. */
@@ -90,7 +100,8 @@ const statusOutput = z.object({ outcome: z.string(), workspace: z.object({
   mergeBase: z.object({ behindCount: z.number().optional(), commits: z.array(z.object({ sha: z.string() })).optional() }).nullable().optional(),
 }).optional() });
 const branchesOutput = z.object({ selectedBranch: z.object({ name: z.string(), kind: z.string() }).nullable() });
-const aheadOutput = z.object({ outcome: z.string(), workspace: z.object({ mergeBase: z.object({ aheadCount: z.number(), behindCount: z.number().optional() }).nullable().optional() }).optional() });
+const branchListOutput = z.object({ branches: z.array(z.string()) });
+const aheadOutput = z.object({ outcome: z.string(), workspace: z.object({ mergeBase: z.object({ aheadCount: z.number(), behindCount: z.number().optional(), baseRef: z.string().nullable().optional() }).nullable().optional() }).optional() });
 
 /** Whether the folder has commit `sha`: nothing in it is missing from the folder's head. False when bb can't say. */
 export async function folderHas(bb: BbPluginApi, environmentId: string, sha: string): Promise<boolean> {
@@ -124,6 +135,65 @@ export async function folderHasBranch(bb: BbPluginApi, environmentId: string, br
   return read?.selectedBranch ? read.selectedBranch.kind === "local" : null;
 }
 
+/** How many local branches are checked for one at a detached HEAD, and how many at once. */
+const AT_HEAD_LIMIT = 100;
+const AT_HEAD_BATCH = 10;
+
+/**
+ * The branch at a detached HEAD, as `git branch --points-at HEAD` names it: in colocated jj, the bookmark at `@-`. One
+ * that isn't the folder's default branch first; null for none, or when bb can't say.
+ */
+export async function branchAtHead(bb: BbPluginApi, env: Pick<Environment, "id" | "defaultBranch">): Promise<string | null> {
+  const listed = await callGit(bb, "branches", { environmentId: env.id, limit: AT_HEAD_LIMIT }, branchListOutput).catch(() => null);
+  const names = [...listed?.branches ?? []].sort((a, b) => Number(a === env.defaultBranch) - Number(b === env.defaultBranch));
+  for (let i = 0; i < names.length; i += AT_HEAD_BATCH) {
+    const batch = names.slice(i, i + AT_HEAD_BATCH);
+    const read = await Promise.all(batch.map((name) => commitsSince(bb, env.id, name)));
+    const at = batch.find((_, n) => read[n]?.ahead === 0 && read[n]?.behind === 0);
+    if (at) return at;
+  }
+  return null;
+}
+
+type Run = typeof runGh;
+/** An open PR of a repo, as `gh pr list` gives it. */
+interface OpenPr { number: number; url: string; headRefName: string; baseRefName: string; isCrossRepository?: boolean }
+/** How long a repo's open PRs, and the stacked parents read from them, are reused. */
+const OPEN_PRS_MS = 3 * 60_000;
+/** Open PRs read per repo: the newest. */
+const OPEN_PRS_LIMIT = 50;
+const openPrsCache = new WeakMap<Run, Map<string, { at: number; value: Promise<unknown> }>>();
+
+/** `read` once per `key` for a few minutes, by gh runner; a null answer is asked for again next time. */
+function cached<T>(gh: Run, key: string, read: () => Promise<T | null>): Promise<T | null> {
+  let entries = openPrsCache.get(gh);
+  if (!entries) openPrsCache.set(gh, entries = new Map());
+  const hit = entries.get(key);
+  if (hit && Date.now() - hit.at < OPEN_PRS_MS) return hit.value as Promise<T | null>;
+  const value = read().catch(() => null).then((answer) => { if (answer === null) entries!.delete(key); return answer; });
+  entries.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** The repo's open PRs, from its own branches, not forks; null when gh can't say. */
+export function openPrs(gh: Run, repo: string): Promise<OpenPr[] | null> {
+  return cached(gh, `prs:${repo.toLowerCase()}`, async () => {
+    const r = await gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", String(OPEN_PRS_LIMIT), "--json", "number,url,headRefName,baseRefName,isCrossRepository"]);
+    if (r.code !== 0) return null;
+    const prs = JSON.parse(r.stdout) as OpenPr[];
+    return Array.isArray(prs) ? prs.filter((pr) => !pr.isCrossRepository && pr.headRefName) : null;
+  });
+}
+
+/** The open PR from `branch`, by its name on GitHub, as a detached folder finds it: "absent" for none, null when gh can't say. */
+async function headPr(gh: Run | undefined, repo: string, branch: string | null): Promise<FolderPr | "absent" | null> {
+  if (!branch) return "absent";
+  const prs = gh ? await openPrs(gh, repo) : null;
+  if (!prs) return null;
+  const pr = prs.find((open) => open.headRefName === branch);
+  return pr ? { baseRefName: pr.baseRefName, number: pr.number, url: pr.url, headRefName: pr.headRefName, state: "OPEN" } : "absent";
+}
+
 /** BB answered that the thing asked for doesn’t exist: not that it couldn’t say. */
 export const isNotFound = (error: unknown) => (error as { status?: number } | null)?.status === 404 || String(error).includes("HTTP 404");
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -138,57 +208,118 @@ export async function branchPr(bb: BbPluginApi, environmentId: string): Promise<
 
 /**
  * How many commits the folder's head has since it left `ref` (ahead), and `ref` since the head left it (behind); null
- * when bb can't say, as for a ref the folder hasn't.
+ * when bb can't say, as for a ref the folder hasn't, which bb answers with no merge base (`baseRef` null).
  */
 export async function commitsSince(bb: BbPluginApi, environmentId: string, ref: string): Promise<{ ahead: number; behind: number } | null> {
   const status = await callGit(bb, "workspaceStatus", { environmentId, mergeBaseBranch: ref }, aheadOutput).catch(() => null);
   const mergeBase = status?.outcome === "available" ? status.workspace?.mergeBase : null;
-  return mergeBase ? { ahead: mergeBase.aheadCount, behind: mergeBase.behindCount ?? 0 } : null;
+  return mergeBase && mergeBase.baseRef !== null ? { ahead: mergeBase.aheadCount, behind: mergeBase.behindCount ?? 0 } : null;
+}
+
+/** Whether the folder has `ref`: false when bb says it has no merge base with it (`baseRef` null), null when bb can't say. */
+async function refThere(bb: BbPluginApi, environmentId: string, ref: string): Promise<boolean | null> {
+  const status = await callGit(bb, "workspaceStatus", { environmentId, mergeBaseBranch: ref }, aheadOutput).catch(() => null);
+  const mergeBase = status?.outcome === "available" ? status.workspace?.mergeBase : null;
+  return mergeBase ? mergeBase.baseRef !== null : null;
 }
 
 /** A base a folder's diff may be against, with commitsSince's counts. */
 export type BaseCandidate = { ref: string; ahead: number; behind: number };
+/** Where a folder's base came from: its branch's PR, the base you chose, or the automatic one. */
+export type BaseFrom = "pr" | "chosen" | "automatic";
 
 /**
- * The bases a folder's diff may be against when it has no PR and no base you chose, the one the branch left last first:
- * bb's for the folder and their copies on origin, fewest commits since first, then the fewest the base has since, the
- * first named winning a tie. Those bb can't read, as a ref the folder hasn't, are left out. Never the folder's own
- * branch (`exclude`), nor its copy on origin, which would show nothing.
+ * The heads of the repo's open PRs that the folder's head is built on, on origin, with commitsSince's counts: a stacked
+ * branch's parent. Not one with no commits of the folder's since (its own branch under another name), nor `own`.
+ * Reused for a few minutes; none without gh or a repo.
  */
-export async function baseCandidates(bb: BbPluginApi, env: Pick<Environment, "id" | "mergeBaseBranch" | "baseBranch" | "defaultBranch">, options: { exclude?: Array<string | null | undefined> } = {}): Promise<BaseCandidate[]> {
-  const own = new Set(options.exclude?.filter((ref): ref is string => !!ref).flatMap((ref) => [ref, `origin/${ref}`]));
-  const named = [env.mergeBaseBranch, env.baseBranch, env.defaultBranch].filter((ref): ref is string => !!ref);
-  const refs = [...new Set(named.flatMap((ref) => ref.startsWith("origin/") ? [ref] : [ref, `origin/${ref}`]))].filter((ref) => !own.has(ref));
-  const read = await Promise.all(refs.map(async (ref) => {
-    const since = await commitsSince(bb, env.id, ref);
-    return since && { ref, ...since };
-  }));
-  // A stable sort: a tie keeps the order above.
-  return read.filter((candidate): candidate is BaseCandidate => !!candidate).sort((a, b) => a.ahead - b.ahead || a.behind - b.behind);
+function stackedParents(bb: BbPluginApi, envId: string, repo: string | null | undefined, gh: Run | undefined, own: ReadonlySet<string>): Promise<BaseCandidate[]> {
+  if (!repo || !gh) return Promise.resolve([]);
+  return cached(gh, `stack:${envId}:${repo.toLowerCase()}:${[...own].sort().join(" ")}`, async () => {
+    const prs = await openPrs(gh, repo);
+    if (!prs) return null;
+    const refs = [...new Set(prs.map((pr) => `origin/${pr.headRefName}`))].filter((ref) => !own.has(ref));
+    const read = await Promise.all(refs.map(async (ref) => {
+      const since = await commitsSince(bb, envId, ref);
+      return since && since.behind === 0 && since.ahead > 0 ? { ref, ...since } : null;
+    }));
+    return read.filter((candidate): candidate is BaseCandidate => !!candidate);
+  }).then((found) => found ?? []);
 }
 
 /**
- * What a folder's diff is against, in the order above, or why that's unknown, and the branch's PR when it has one. A
- * folder with no GitHub repo has no PR. When bb can't say whether the branch has one, the base you chose, else the
- * last read's (`stored`), stays, so the diff doesn't jump to another base and back; so does `stored` when bb can read
- * none of the bases.
+ * The bases a folder's diff may be against when it has no PR and no base you chose, the one the branch left last first:
+ * bb's for the folder and their copies on origin, then the repo's open PRs' heads the folder is built on, fewest
+ * commits since first, then the fewest the base has since, the first named winning a tie. Those bb can't read, as a ref
+ * the folder hasn't, are left out. Never the folder's own branch (`exclude`), nor its copy on origin, which would show
+ * nothing; but on its default branch, its copy on origin, which shows what isn't pushed yet.
  */
-export async function featureBase(bb: BbPluginApi, env: Environment, repo: string | null, options: { stored?: string; chosen?: string; exclude?: Array<string | null | undefined> } = {}): Promise<{ base: string; pr?: FolderPr } | { message: string }> {
-  const { stored, chosen } = options;
+export async function baseCandidates(bb: BbPluginApi, env: Pick<Environment, "id" | "mergeBaseBranch" | "baseBranch" | "defaultBranch">, options: { exclude?: Array<string | null | undefined>; repo?: string | null; gh?: Run } = {}): Promise<BaseCandidate[]> {
+  const own = new Set(options.exclude?.filter((ref): ref is string => !!ref).flatMap((ref) => ref === env.defaultBranch ? [ref] : [ref, `origin/${ref}`]));
+  const named = [env.mergeBaseBranch, env.baseBranch, env.defaultBranch].filter((ref): ref is string => !!ref);
+  const refs = [...new Set(named.flatMap((ref) => ref.startsWith("origin/") ? [ref] : [ref, `origin/${ref}`]))].filter((ref) => !own.has(ref));
+  const [read, stacked] = await Promise.all([
+    Promise.all(refs.map(async (ref) => {
+      const since = await commitsSince(bb, env.id, ref);
+      return since && { ref, ...since };
+    })),
+    stackedParents(bb, env.id, options.repo, options.gh, new Set([...own, ...refs])),
+  ]);
+  // A stable sort: a tie keeps the order above.
+  return [...read.filter((candidate): candidate is BaseCandidate => !!candidate), ...stacked].sort((a, b) => a.ahead - b.ahead || a.behind - b.behind);
+}
+
+const isSha = (ref: string) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(ref);
+
+/** What a folder's diff is against: `base` read, `named` as the review keeps it, where it came from, and why it isn't `named`. */
+type FoundBase = { base: string; named: string; from: BaseFrom; pr?: FolderPr; notice?: string };
+
+/**
+ * What a folder's diff is against, in the order above, or why that's unknown, and the branch's PR when it has one. A
+ * folder with no GitHub repo has no PR; a detached one (`detached`) has the open PR from the branch at its HEAD, by
+ * name, if any. When bb can't say whether the branch has one, the base you chose, else the last read's (`stored`),
+ * stays, so the diff doesn't jump to another base and back; so does `stored` when bb can read none of the bases. A
+ * base you chose, or the last read's, that's gone from the folder gives way to `lastSha`, where the branch left it at
+ * the last read, while the folder's head still has it; a chosen one, else to the automatic base; either says so.
+ */
+export async function featureBase(bb: BbPluginApi, env: Environment, repo: string | null, options: { stored?: string; chosen?: string; exclude?: Array<string | null | undefined>; lastSha?: string; gh?: Run; detached?: { branch: string | null } } = {}): Promise<FoundBase | { message: string }> {
+  const { stored, chosen, lastSha, gh } = options;
+  // Gone only when bb says so: a folder bb can't read now keeps its base.
+  const there = async (ref: string) => await refThere(bb, env.id, ref) !== false;
+  /** `name`, gone, read at `lastSha` while the head has it; null otherwise. */
+  const atLast = async (name: string, from: BaseFrom): Promise<FoundBase | null> => {
+    const since = lastSha && !isSha(name) ? await commitsSince(bb, env.id, lastSha) : null;
+    if (!since || since.behind !== 0) return null;
+    return { base: lastSha!, named: name, from, notice: `${name} is gone from the folder, merged or deleted, so the diff is against ${lastSha!.slice(0, 7)}, where the branch left it when the review last read it. Choose another base with \`bb review --base <ref>\` or Diff options’ Base.` };
+  };
+  /** `kept`, or what's read for it once it's gone. */
+  const keep = async (kept: string, from: BaseFrom): Promise<FoundBase | null> => await there(kept) ? { base: kept, named: kept, from } : atLast(kept, from);
   if (repo) {
-    const pr = await branchPr(bb, env.id);
-    if (pr && pr !== "absent") return { base: pr.baseRefName, pr };
+    const pr = options.detached ? await headPr(gh, repo, options.detached.branch) ?? "absent" : await branchPr(bb, env.id);
+    if (pr && pr !== "absent") return { base: pr.baseRefName, named: pr.baseRefName, from: "pr", pr };
     if (!pr) {
       const kept = chosen ?? stored;
-      return kept ? { base: kept } : { message: "Couldn’t check whether this branch has a PR, so its base isn’t known yet. Try again in a moment." };
+      if (!kept) return { message: "Couldn’t check whether this branch has a PR, so its base isn’t known yet. Try again in a moment." };
+      return await keep(kept, chosen ? "chosen" : "automatic") ?? { base: kept, named: kept, from: chosen ? "chosen" : "automatic" };
     }
   }
-  if (chosen) return { base: chosen };
-  const [closest] = await baseCandidates(bb, env, { exclude: [env.branchName, ...options.exclude ?? []] });
+  let notice: string | undefined;
+  let gone: string | undefined;
+  if (chosen) {
+    const kept = await keep(chosen, "chosen");
+    if (kept) return kept;
+    gone = chosen;
+    notice = `The base you chose, ${chosen}, is gone from the folder, so the diff is against the automatic base.`;
+  } else if (stored && !isSha(stored) && !await there(stored)) {
+    // The automatic base the last read used is gone, as a parent branch squash-merged and deleted: not its parent's commits.
+    const kept = await atLast(stored, "automatic");
+    if (kept) return kept;
+    gone = stored;
+  }
+  const [closest] = await baseCandidates(bb, env, { exclude: [env.branchName, ...options.exclude ?? []], repo, gh });
   // bb can't read any of them now: the last read's base stays, else bb's own, the first named.
-  if (closest) return { base: closest.ref };
-  const fallback = stored || env.mergeBaseBranch || env.baseBranch || env.defaultBranch;
-  return fallback ? { base: fallback } : { message: "Couldn’t find a base branch to compare this folder with. Choose one in Diff options’ Base, then try again." };
+  const base = closest?.ref ?? ([stored, env.mergeBaseBranch, env.baseBranch, env.defaultBranch].find((ref) => ref && ref !== gone) || undefined);
+  return base ? { base, named: base, from: "automatic", ...notice ? { notice } : {} } : { message: "Couldn’t find a base branch to compare this folder with. Choose one in Diff options’ Base, then try again." };
 }
 
 /** A binary file's diff as a PR's shows it: its headers and one line, without git's encoded contents. */
@@ -200,15 +331,18 @@ function binaryStub(file: ChangedFile, patch: string): string {
   return `${patch.slice(0, at)}\nBinary files ${old} and ${next} differ\n`;
 }
 
-type Opened = { env: Environment; base: string; pr?: FolderPr; offline: () => FolderUnread };
-/** A folder to read: `baseRef` the last read's base, `chosenBase` one it must be against unless the branch has a PR. */
-type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo"> & { baseRef?: string; chosenBase?: string; branch?: string; workBranch?: string };
+type Opened = FoundBase & { env: Environment; offline: () => FolderUnread };
+/**
+ * A folder to read: `baseRef` the last read's base and `mergeBaseRef` where the branch left it, `chosenBase` one it
+ * must be against unless the branch has a PR; `detached`, a folder read at its detached HEAD, keyed by `branch`.
+ */
+type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo"> & { baseRef?: string; mergeBaseRef?: string; chosenBase?: string; branch?: string; workBranch?: string; detached?: boolean };
 
 /**
  * The folder, ready to read: ready on a connected machine, on the review's `branch` when one's given, and its base;
  * else why it can't be read.
  */
-async function openFolder(bb: BbPluginApi, feature: FolderToRead): Promise<Opened | FolderUnread> {
+async function openFolder(bb: BbPluginApi, feature: FolderToRead, gh?: Run): Promise<Opened | FolderUnread> {
   let env: Environment;
   try {
     env = await bb.sdk.environments.get({ environmentId: feature.environmentId });
@@ -223,12 +357,17 @@ async function openFolder(bb: BbPluginApi, feature: FolderToRead): Promise<Opene
   const offline = (): FolderUnread => ({ outcome: "offline", message: `${machine?.name ?? feature.machine} is offline. Wake it to see the folder’s latest changes.` });
   if (machine && !machine.connected) return offline();
   // Another branch's changes aren't this review's; a fresh thread's worktree is on a branch of its own, made from it.
+  // A detached folder's review reads it while it's detached, whatever HEAD is, as jj moves it at each change.
+  const detached = !!feature.detached && env.branchName === null;
   const branch = feature.workBranch ?? feature.branch;
-  if (branch !== undefined && env.branchName !== branch) {
-    return { outcome: "paused", branch: env.branchName, message: `The folder is on ${env.branchName ?? "no branch"}, not ${branch}.` };
+  if (branch !== undefined && !detached && env.branchName !== branch) {
+    return { outcome: "paused", branch: env.branchName, message: `The folder is on ${env.branchName ?? "no branch"}, not ${branch === DETACHED ? "its detached HEAD" : branch}.` };
   }
   // A fresh thread's worktree was made from the review's branch, which is never its base.
-  const found = await featureBase(bb, env, feature.repo, { stored: feature.baseRef, chosen: feature.chosenBase, exclude: [feature.branch, feature.workBranch] });
+  const found = await featureBase(bb, env, feature.repo, {
+    stored: feature.baseRef, chosen: feature.chosenBase, lastSha: feature.mergeBaseRef, gh, exclude: [feature.branch, feature.workBranch],
+    ...detached ? { detached: { branch: feature.branch && feature.branch !== DETACHED ? feature.branch : null } } : {},
+  });
   if ("message" in found) return { outcome: "unavailable", message: found.message };
   return { env, ...found, offline };
 }
@@ -237,14 +376,14 @@ async function openFolder(bb: BbPluginApi, feature: FolderToRead): Promise<Opene
  * Each changed file's revision in the folder now, against its real base, hidden files' too, without reading a diff:
  * what a review compares with the revisions it keeps to say whether the folder changed. With the branch's PR.
  */
-export async function readFeatureRevisions(bb: BbPluginApi, feature: FolderToRead): Promise<{ outcome: "available"; revisions: Record<string, string>; base: string; pr?: FolderPr } | FolderUnread> {
-  const opened = await openFolder(bb, feature);
+export async function readFeatureRevisions(bb: BbPluginApi, feature: FolderToRead, gh?: Run): Promise<{ outcome: "available"; revisions: Record<string, string>; base: string; pr?: FolderPr } | FolderUnread> {
+  const opened = await openFolder(bb, feature, gh);
   if ("outcome" in opened) return opened;
-  const { env, base, pr } = opened;
+  const { env, base, named, pr } = opened;
   try {
     const listed = await callGit(bb, "files", { environmentId: env.id, target: { type: "all", mergeBaseBranch: base }, ignoreWhitespace: false }, filesOutput);
     if (listed.outcome !== "available") return unreadable(listed);
-    return { outcome: "available", revisions: Object.fromEntries(listed.files.map((file) => [file.path, file.revision])), base, ...pr ? { pr } : {} };
+    return { outcome: "available", revisions: Object.fromEntries(listed.files.map((file) => [file.path, file.revision])), base: named, ...pr ? { pr } : {} };
   } catch (error) {
     if ((await machineStatus(bb, env.hostId))?.connected === false) return opened.offline();
     return { outcome: "unavailable", message: `Couldn’t read the folder’s changes: ${errorText(error)}` };
@@ -262,19 +401,19 @@ const unreadable = (result: z.infer<typeof notGit> | z.infer<typeof failure>): F
  * The folder's diff against its real base, with `include` the hidden files the reviewer chose to see,
  * `feature.baseRef` the base the last read used, if any, `feature.chosenBase` the one you chose, and `feature.branch` the branch it must be on, if any. A
  * machine that's asleep, a folder bb removed or on another branch, and any read that fails come back as an outcome with
- * the message the review shows.
+ * the message the review shows. `gh` finds a stacked branch's parent among the repo's open PRs, and a detached folder's PR.
  */
-export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, include: readonly string[] = []): Promise<FeatureDiff> {
-  const opened = await openFolder(bb, feature);
+export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, include: readonly string[] = [], gh?: Run): Promise<FeatureDiff> {
+  const opened = await openFolder(bb, feature, gh);
   if ("outcome" in opened) return opened;
-  const { env, base, pr, offline } = opened;
+  const { env, base, named, from, notice: baseNotice, pr, offline } = opened;
 
   try {
     const listed = await callGit(bb, "files", { environmentId: env.id, target: { type: "all", mergeBaseBranch: base }, ignoreWhitespace: false }, filesOutput);
     if (listed.outcome !== "available") return unreadable(listed);
     const { mergeBaseRef } = listed;
     // File reads and stored diffs take it as a fixed commit, never a name that moves.
-    if (!mergeBaseRef || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(mergeBaseRef)) return { outcome: "unavailable", message: `Couldn’t find where this folder’s branch left ${base}.` };
+    if (!mergeBaseRef || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(mergeBaseRef)) return { outcome: "unavailable", message: `Couldn’t find where this folder’s branch left ${named}.` };
 
     const hidden: HiddenFile[] = [];
     const flagged: string[] = [];
@@ -330,8 +469,10 @@ export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, in
       revisions: Object.fromEntries([...order.keys()].filter((path) => path in revisions).map((path) => [path, revisions[path]!])),
       hidden,
       flagged,
-      base,
+      base: named,
       mergeBaseRef,
+      baseFrom: from,
+      baseNotice: baseNotice ?? null,
       notice: listed.truncated ? `This folder has more changed files than BB lists at once, so the review has the first ${listed.files.length}.` : null,
       ...pr ? { pr } : {},
     };
