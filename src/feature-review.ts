@@ -9,7 +9,7 @@ import { baseCandidates, branchAtHead, branchPr, commitsSince, DETACHED, ownBran
 import { featureKey, mergedSurvivor, prReviewKey, targetKey } from "./targets";
 import { stopFocusRunIn } from "./focus-run";
 import { beginGuide, guideWriterUnavailable, stopGuide } from "./generate";
-import { pruneDiffs } from "./feedback-view";
+import { prCommits, pruneDiffs } from "./feedback-view";
 import { readPrSnapshot } from "./pr-snapshot";
 import { prHead } from "./own-pr";
 import { changedFiles, ensureGitHeaders, splitPatchByFile } from "./patch";
@@ -477,9 +477,15 @@ async function diffLines(deps: Deps, review: ReviewMeta, folder: Folder): Promis
   const pr = review.kind === "pr";
   const base = pr ? review.base ?? feature.baseRef : feature.baseRef;
   const from = pr || feature.baseFrom === "pr" ? "PR" : feature.baseFrom ?? (feature.chosenBase ? "chosen" : "automatic");
-  const [since, patch] = await Promise.all([commitsSince(bb, feature.environmentId, feature.mergeBaseRef ?? base), store.patch(key(review))]);
+  // A PR's review shows the PR's diff: its commits and files as GitHub has them, not the folder's against a local base.
+  const [commits, patch] = await Promise.all([
+    pr ? prCommits(deps.gh.runGh, review).then((list) => list.length, () => null)
+      : commitsSince(bb, feature.environmentId, feature.mergeBaseRef ?? base).then((since) => since?.ahead ?? null),
+    store.patch(key(review)),
+  ]);
   const files = changedFiles(patch).length;
-  const lines = [`Diff: ${since ? `${plural(since.ahead, "commit")}, ` : ""}${plural(files, "file")} vs ${base} (${from})`];
+  const hidden = pr ? 0 : (await store.getSnapshotFiles(key(review), diffFilesHead(await store.patchHash(key(review)))))?.hidden.length ?? 0;
+  const lines = [`Diff: ${commits !== null ? `${plural(commits, "commit")}, ` : ""}${plural(files, "file")}${hidden ? ` (and ${hidden} kept out)` : ""} vs ${base} (${from})`];
   if (!pr && feature.baseNotice) lines.push(feature.baseNotice);
   if (from === "automatic") {
     const candidates = await baseCandidates(bb, folder.env, { exclude: [folder.env.branchName, ...ownBranches(feature)], repo: feature.repo, gh: deps.gh.runGh }).catch(() => []);

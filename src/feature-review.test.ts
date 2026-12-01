@@ -67,6 +67,8 @@ function setup(folder: Folder = { files: [{ path: "src/a.ts", body: BODY }] }, t
   const runGh = vi.fn(async (args: string[]) => {
     // The repo's open PRs, read for a stacked branch's parent, are a read of their own: none open here.
     if (args[0] === "pr" && args[1] === "list") return { code: 0, stderr: "", stdout: "[]" };
+    // So are a PR's commits, read for bb review's Diff line: two here.
+    if (args[0] === "api" && /\/pulls\/\d+\/commits/.test(args[2] ?? "")) return { code: 0, stderr: "", stdout: ["a", "b"].map((sha) => JSON.stringify({ sha, at: null, headline: sha })).join("\n") };
     ghCalls.push(args);
     if (args[0] === "pr" && args[1] === "view") return { code: 0, stderr: "", stdout: JSON.stringify(view) };
     if (args[0] === "pr" && args[1] === "diff") return { code: 0, stderr: "", stdout: PR_DIFF };
@@ -687,6 +689,8 @@ test("a thread on an open PR's branch that the plugin reviews already joins that
   const results = await Promise.all([run(s, "main"), run(s, "sub"), run(s, "main")]);
   expect(results.map((result) => result.exitCode)).toEqual([0, 0, 0]);
   const joined = results.find((result) => result.stdout?.includes("The folder joined it"))!;
+  // Its diff is the PR's: its commits and files as GitHub has them, not the folder's against a local main.
+  expect(joined.stdout).toContain("Diff: 2 commits, 0 files vs main (PR)");
   expect(results.filter((result) => result.stdout?.startsWith(`Opened the review of ~/src/api on MaxBook: api#7`))).toHaveLength(2);
   expect(joined.stdout).toContain(`This folder, ~/src/api on MaxBook, is on the branch of PR #7, which has a review already: api#7 "Snooze flaky checks for a day" (${prKey}). The folder joined it, and nothing was rebuilt: Not pushed yet shows what the folder has that the PR doesn’t on GitHub.`);
   expect(joined.stdout).toContain(`Its main thread is now "Snooze flaky checks" (main).`);
