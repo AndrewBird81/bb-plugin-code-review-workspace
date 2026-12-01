@@ -84,7 +84,7 @@ bb review thread detach <review>
   thread stays, unarchived. A brief may run to several lines: `--brief "$(cat brief.md)"` passes a file's text. bb gives a plugin no stdin, so `--brief-file -` is refused, and `--brief-stdin` takes one piped line of up to 16 KiB.
 - `detach` leaves no main thread; the old one is kept.
 - The reviewer does the same on the review's page, in its Main thread tab: with no main thread it's a picker and a
-  New thread form. A thread that's a review's main thread shows "Main thread of <review>" in its Info tab.
+  New thread form. A thread that's a review's main thread shows a "Main thread" row naming the review in its Info tab.
 - The review agent has the same: `set_main_thread`, `start_main_thread` (a brief, no comment needed, as for "come up
   to speed on this PR") and `send_message` (free text), in a turn the reviewer started.
 
