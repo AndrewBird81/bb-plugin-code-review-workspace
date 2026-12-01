@@ -268,12 +268,14 @@ export function FolderBase() {
   const feature = review.kind === "ref" && review.feature && !review.feature.folderGone ? review.feature : null;
   if (!feature) return null;
   const commits = typeof feature.baseCommits === "number" ? ` · ${feature.baseCommits} ${feature.baseCommits === 1 ? "commit" : "commits"}` : "";
+  // What the diff is really against: a gone base's last commit, as the warning under it says, not the name it had.
+  const against = feature.baseUsed ? /^[0-9a-f]{40}/.test(feature.baseUsed) ? feature.baseUsed.slice(0, 7) : feature.baseUsed : feature.baseRef;
   return <div className="space-y-2">
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`Diff base: ${feature.baseRef}${commits}, ${baseFromLabel(feature)}. Choose another`}
+        <button type="button" aria-label={`Diff base: ${against}${commits}, ${baseFromLabel(feature)}. Choose another`}
           className={cn("inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50", TOUCH_CONTROL)}>
-          <span>vs</span><span className="min-w-0 truncate font-mono text-[11px] text-foreground/90">{feature.baseRef}</span><span className="shrink-0 tabular-nums">{commits} · {baseFromLabel(feature)}</span>
+          <span>vs</span><span className="min-w-0 truncate font-mono text-[11px] text-foreground/90">{against}</span><span className="shrink-0 tabular-nums">{commits} · {baseFromLabel(feature)}</span>
           <Icon name="ChevronDown" className="size-3 shrink-0" aria-hidden />
         </button>
       </PopoverTrigger>

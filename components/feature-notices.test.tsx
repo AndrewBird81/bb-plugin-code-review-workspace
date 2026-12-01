@@ -355,3 +355,13 @@ test("a PR's review has no Base in Diff options: its diff is against the PR's ba
   expect(slot.queryByRole("button", { name: /^Base/ })).toBeNull();
   slot.lifecycle.unmount();
 });
+
+test("with its base gone, the chip names what the diff is really against, as the warning does, not the gone branch", async () => {
+  const LAST = "ab".repeat(20);
+  const notice = "origin/feat/parent is gone from the folder, merged or deleted, so the diff is against abababa.";
+  const { slot } = await renderWorkspace({ checkFeature: () => nothing },
+    { ...local, feature: { ...feature, baseRef: "origin/feat/parent", baseFrom: "automatic", baseCommits: 1, baseNotice: notice, baseUsed: LAST, mergeBaseRef: LAST } }, {}, "overview");
+  const chip = await slot.findByRole("button", { name: "Diff base: abababa · 1 commit, automatic. Choose another" });
+  expect(chip.textContent).not.toContain("origin/feat/parent");
+  slot.lifecycle.unmount();
+});

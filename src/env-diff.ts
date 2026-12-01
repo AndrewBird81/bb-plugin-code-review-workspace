@@ -42,6 +42,8 @@ export type FeatureDiff =
     baseNotice: string | null;
     /** The commits the folder's head has since it left the base, read once here so the page's base chip needs no git; null when bb can't say. */
     baseCommits: number | null;
+    /** What the diff was read against when it isn't `base`: the commit where the branch left a base that's gone. */
+    baseUsed: string | null;
     /** Why the diff is incomplete, for the review to say; null when it's whole. */
     notice: string | null;
     /** The branch's PR, as bb's GitHub PR status plugin said; absent for none, or when it couldn't say. */
@@ -531,6 +533,7 @@ export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, in
       baseFrom: from,
       baseNotice: baseNotice ?? null,
       baseCommits,
+      baseUsed: base !== named ? base : null,
       notice: listed.truncated ? `This folder has more changed files than BB lists at once, so the review has the first ${listed.files.length}.` : null,
       ...pr ? { pr } : {},
     };
