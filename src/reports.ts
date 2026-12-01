@@ -6,7 +6,7 @@
 // told again, so it reads the main threads again when it starts.
 import type { BbPluginApi, PluginCliContext, PluginCliResult, PluginThreadEventHandler } from "@get-bb/plugin-sdk";
 import type { Claim, CommentLocation } from "./draft";
-import type { ReviewMeta, SendEntry } from "./store";
+import type { PassReport, ReviewMeta, SendEntry } from "./store";
 import type { AsyncStore } from "./store-queue";
 import { fixesState, reportedText } from "../lib/fixes";
 import { settleFixes } from "./fix-tally";
@@ -24,6 +24,7 @@ import type { EventListeners, RpcHandlers, ServeDeps, Subcommands } from "./serv
 
 export const REPORT_USAGE = [
   "usage: bb review report <id> done|declined [--note <text>] [--commit <sha>]",
+  "       bb review report <passId>:<n> done|declined [--note <text>] [--commit <sha>]",
   "       bb review report --commit <sha>",
   "",
   "Says what you did with a comment the reviewer sent you, by the id its Send gave it (c12). Run it from any thread;",
@@ -33,6 +34,10 @@ export const REPORT_USAGE = [
   "  --note     what you did, or why not, in a line or two (up to 2,000 characters); quote it for your shell",
   "  --commit   the commit with the fix, by its SHA",
   "Run `bb review ready` once you've finished with them all.",
+  "",
+  "With a review pass's finding's id (<passId>:<n>, from bb review result), it reports on that finding: declined with",
+  "--note, it's settled, and the next pass leaves it unless the code changes so the note no longer holds. A finding",
+  "from the reviewer's own comment (needsReviewer) stays until the reviewer resolves it.",
   "",
   "With --commit alone, after the reviewer's Push: the commit with the changes they reviewed. The review checks it, and",
   "says whether to push it.",
@@ -97,6 +102,13 @@ export function register(deps: ServeDeps) {
     const listed = await bb.sdk.threads.experimental_listAncestors?.({ threadIds: [threadId] }).catch(() => null);
     return new Set([threadId, ...listed?.threads.find((thread) => thread.threadId === threadId)?.ancestorIds ?? []]);
   };
+  /** The threads comments wait on that work under `threadId`, as BB says; none when it can't. */
+  const threadsUnder = async (threadId: string, reviews: readonly ReviewMeta[]): Promise<Set<string>> => {
+    const waiting = [...new Set(reviews.flatMap((review) => (review.sends ?? []).filter((send) => send.readyAt === undefined).map((send) => send.threadId)))].slice(0, 200);
+    if (!waiting.length) return new Set();
+    const listed = await bb.sdk.threads.experimental_listAncestors?.({ threadIds: waiting }).catch(() => null);
+    return new Set(listed?.threads.filter((thread) => thread.ancestorIds.includes(threadId)).map((thread) => thread.threadId) ?? []);
+  };
   /** Why a command can't run from here: a review's own agent, or a thread one of them started; one bb can't place fails closed. */
   const refused = (ownReview: string | undefined, threadId: string | undefined) => refusedFromAgents(deps, ownReview, threadId, NOT_FROM_AGENTS);
 
@@ -138,6 +150,8 @@ export function register(deps: ServeDeps) {
     if (denied) return denied;
 
     const claim: Claim = { outcome, ...note ? { note } : {}, ...values.commit ? { commit: values.commit.trim().toLowerCase() } : {}, threadId: ctx.threadId ?? null, at: Date.now() };
+    // A review pass's finding, <passId>:<n>: the id names its review.
+    if (/^[^:\s]+:\d+$/.test(id.trim())) return reportFinding(id.trim(), claim);
     const result = await store.exclusive(async (tx) => {
       const found = await findComment(tx, id.trim());
       if (!found) return null;
@@ -159,6 +173,37 @@ export function register(deps: ServeDeps) {
     const next = ready ? "That was the last one: the review goes back to the reviewer to re-review."
       : tally.reported < tally.sent && !wasReady ? `${reportedText(tally)}. Report the rest, then run \`bb review ready\`.` : `${reportedText(tally)}.`;
     return { exitCode: 0, stdout: `Reported ${id.trim()} ${outcome} on ${named}. ${next}` };
+  }
+
+  /**
+   * A report on a review pass's finding: kept on its review, for the next pass's merge thread. Declined with a note,
+   * it's settled: the next pass leaves it unless the code changed so the note no longer holds, and the result lists it
+   * under declined. The reviewer's own comments are theirs to close, whatever's reported.
+   */
+  async function reportFinding(id: string, claim: Claim): Promise<PluginCliResult> {
+    const found = await store.exclusive(async (tx) => {
+      for (const review of await tx.listReviews()) {
+        const finding = [review.reviewPass, ...[...review.reviewPasses ?? []].reverse()].flatMap((pass) => pass?.findings ?? []).find((f) => f.id === id);
+        if (!finding) continue;
+        const report: PassReport = { outcome: claim.outcome, ...claim.note ? { note: claim.note } : {}, ...claim.commit ? { commit: claim.commit } : {}, threadId: claim.threadId, at: claim.at,
+          ...finding.file ? { file: finding.file } : {}, ...finding.line ? { line: finding.line } : {}, body: finding.body, source: finding.source };
+        await tx.setLifecycle(review.targetKey, { passReports: { ...review.passReports, [id]: report } });
+        return { review, finding };
+      }
+      return null;
+    });
+    if (!found) {
+      const passId = id.slice(0, id.lastIndexOf(":"));
+      return { exitCode: 1, stderr: `No review pass's finding has the id ${id}. Read the pass's findings with \`bb review result <review> ${passId} --json\`, and report one by its id.` };
+    }
+    changed(found.review.targetKey);
+    const named = (await idsOf([found.review])).get(found.review.targetKey)!;
+    const next = found.finding.source === "draft"
+      ? "It's the reviewer's own comment: it stays a finding until they resolve it. Tell them, rather than looping on it."
+      : claim.outcome === "declined" && !claim.note ? "Without --note it isn't settled: the next pass raises it again. Report it again with --note saying why."
+      : claim.outcome === "declined" ? "It's settled: the next pass leaves it unless the code changes so your note no longer holds."
+      : "The next pass checks the code fixes it.";
+    return { exitCode: 0, stdout: `Reported ${id} ${claim.outcome} on ${named}. ${next}` };
   }
 
   /** What a report on an unknown id says: the comments sent and still out, the calling thread's reviews first. */
@@ -202,9 +247,14 @@ export function register(deps: ServeDeps) {
       }
     } else {
       const mine = await callerAndAbove(ctx.threadId);
-      const waiting = all.filter((r) => waitsOn(r, mine));
+      let waiting = all.filter((r) => waitsOn(r, mine));
+      // None on this thread or above it: an orchestrator whose sub-thread is the main thread finishes for it.
+      if (!waiting.length && ctx.threadId) {
+        const below = await threadsUnder(ctx.threadId, all);
+        waiting = all.filter((r) => waitsOn(r, below));
+      }
       if (waiting.length !== 1) {
-        if (!waiting.length) return { exitCode: 1, stderr: ctx.threadId ? "No review's comments are waiting on this thread. Pass the review: bb review ready <review>."
+        if (!waiting.length) return { exitCode: 1, stderr: ctx.threadId ? "No review's comments are waiting on this thread, a thread above it, or one under it. Pass the review: bb review ready <review>; `bb review list --json` gives each review's mainThreadId."
           : "This shell has no bb thread (BB_THREAD_ID isn't set), so bb can't tell which review waits on it. Pass the review: bb review ready <review>." };
         const ids = await idsOf(waiting);
         return { exitCode: 2, stderr: `Comments from ${waiting.length} reviews wait on this thread: ${waiting.map((r) => ids.get(r.targetKey)).join(", ")}. Pass one: bb review ready <review>.` };

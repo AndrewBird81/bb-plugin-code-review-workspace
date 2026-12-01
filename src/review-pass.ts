@@ -75,7 +75,9 @@ export const RESULT_USAGE = [
   "usage: bb review result <review> [<pass-id>] [--json]",
   "",
   "Read the latest pass's result. state is pending, complete, incomplete, failed or stale. Only complete with no",
-  "findings at the review's current head is clean.",
+  "findings at the review's current head is clean. Report on a finding with bb review report <passId>:<n>: one",
+  "declined with --note is settled, and listed under declined, not findings. A finding with needsReviewer is the",
+  "reviewer's own open comment: only they close it, so tell them; reviewerOpen counts them.",
 ].join("\n");
 export const ROUND_USAGE = [
   "usage: bb review round start <review> [--retry]",
@@ -262,7 +264,11 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
         earlierPasses: (now.reviewPasses ?? []).filter((earlier) => earlier.findings).map((earlier) => ({ passId: earlier.id, head: earlier.head, state: earlier.state, findings: earlier.findings })),
         focusFindings: focusFindings.map((f) => ({ focus: f.label, file: f.file, line: f.line, severity: f.severity, body: f.body, evidence: f.evidence })),
         openAgentComments: lines.filter((c) => c.author === "agent" && (!c.state || c.state === "open")).map((c) => ({ ...at(c), severity: c.severity, body: c.body })),
-        implementerReports: lines.filter((c) => c.claim).map((c) => ({ id: c.id, ...at(c), state: c.state, body: c.body, report: { outcome: c.claim!.outcome, note: c.claim!.note, commit: c.claim!.commit } })),
+        implementerReports: [
+          ...lines.filter((c) => c.claim).map((c) => ({ id: c.id, ...at(c), state: c.state, body: c.body, report: { outcome: c.claim!.outcome, note: c.claim!.note, commit: c.claim!.commit } })),
+          // Reports on earlier passes' findings (bb review report <passId>:<n>).
+          ...Object.entries(now.passReports ?? {}).map(([id, r]) => ({ id, file: r.file, line: r.line, source: r.source, body: r.body, report: { outcome: r.outcome, note: r.note, commit: r.commit } })),
+        ],
         reviewerReplies: (await tx.listDiscussions(key)).filter((d) => reviewerAt.has(`${d.file}:${d.line}:${d.side}`))
           .flatMap((d) => d.entries.filter((entry) => entry.author === "reviewer" && entry.kind === "message").map((entry) => ({ file: d.file, line: d.line, body: entry.body }))),
       };
@@ -288,7 +294,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       "- focus findings you confirmed against the code (source focus, with its label); dismiss the ones you can't confirm;",
       "- issues you find yourself (source agent);",
       "- earlier passes' findings and open agent draft comments still present in this diff (source draft for a draft comment);",
-      "- a finding the implementer reported done that the code doesn't fix. One they declined stays unless their note shows it's wrong.",
+      "- a finding the implementer reported done that the code doesn't fix.",
+      "A finding the implementer reported declined with a note is settled: leave it out, unless the code changed since in a way the note no longer covers. Declined without a note, it stays.",
       "The reviewer's own open draft comments are added for you; don't repeat them. Reviewer replies say what the reviewer wants.",
       `Severity: blocking prevents safe merging; should-fix is a concrete defect; question needs an answer; nit is optional polish. ${nitPolicy(preferences, seed.review) === "skip" ? "Leave out nits." : "Nits count as findings."}`,
       "Mark the pass incomplete if you couldn't read the whole diff or check an earlier finding. An empty list means none found.",
@@ -429,7 +436,13 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       if (read.code !== 0) return { error: `Couldn't check the PR's head: ${read.stderr.trim() || "gh failed"}` };
       if (read.stdout.trim() !== pass.head) return { ...receipt, state: "stale" };
     }
-    return { ...receipt, state: pass.state, summary: pass.summary, findings: pass.findings ?? [] };
+    // Declined with a note is settled; the reviewer's own comments are theirs to close, whatever's reported.
+    const reports = review.passReports ?? {};
+    const settled = (id: string) => reports[id]?.outcome === "declined" && !!reports[id]!.note;
+    const findings = (pass.findings ?? []).filter((f) => f.source === "draft" || !settled(f.id)).map((f) => f.source === "draft" ? { ...f, needsReviewer: true } : f);
+    const declined = Object.entries(reports).filter(([id, r]) => settled(id) && r.source !== "draft" && !findings.some((f) => f.id === id))
+      .map(([id, r]) => ({ id, file: r.file ?? null, line: r.line ?? null, body: r.body, note: r.note! }));
+    return { ...receipt, state: pass.state, summary: pass.summary, findings, declined, reviewerOpen: findings.filter((f) => f.source === "draft").length };
   }
 
   const refused = (ownReview: string | undefined, threadId: string | undefined) =>
@@ -472,7 +485,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     return { exitCode: 0, stdout: [
       `Pass ${pass.id} on ${review.targetKey}: ${String(body.state)}${body.state === "complete" || body.state === "incomplete" ? ` · ${findings.length} finding${findings.length === 1 ? "" : "s"}` : ""}${body.state === "pending" ? ` (${pass.stage})` : ""}`,
       ...body.error ? [String(body.error)] : [],
-      ...findings.map((f) => `- ${f.id} [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : ""}(${f.source === "focus" ? `focus: ${f.focus ?? "?"}` : f.source}) ${f.body}`),
+      ...findings.map((f) => `- ${f.id} [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : ""}(${f.source === "focus" ? `focus: ${f.focus ?? "?"}` : f.source === "draft" ? "the reviewer's own comment: only they close it" : f.source}) ${f.body}`),
+      ...Array.isArray(body.declined) && body.declined.length ? [`Declined with a note, settled: ${(body.declined as Array<{ id: string }>).map((d) => d.id).join(", ")}`] : [],
     ].join("\n") };
   }
 

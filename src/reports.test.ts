@@ -52,7 +52,7 @@ function threadsSdk(chat: ReturnType<typeof agentChat>, state: Coder) {
     events: { list: async (args: { threadId: string; order?: string; types?: string[]; limit?: string }) => args.threadId === "agent" ? chat.sdk.events.list(args) : [...state.requests].reverse() },
     output: async ({ threadId }: { threadId: string }) => ({ output: threadId === "coder" ? state.reply : null }),
     queuedMessages: { list: async ({ threadId }: { threadId: string }) => threadId === "coder" ? state.queue.map((id) => ({ id, threadId })) : [] },
-    experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({ threads: threadIds.map((id) => ({ threadId: id, ancestorIds: id === "sub" ? ["coder"] : [] })) }),
+    experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({ threads: threadIds.map((id) => ({ threadId: id, ancestorIds: id === "sub" ? ["coder", "orch"] : id === "coder" ? ["orch"] : [] })) }),
     stop: async () => ({}),
   };
 }
@@ -188,6 +188,8 @@ test("bb review ready, from the main thread's subagent, makes it Ready with what
   await sentSix(h, store);
   await cli(h, "coder", "report", "c1", "done");
   expect(await cli(h, undefined, "ready")).toMatchObject({ exitCode: 1, stderr: "This shell has no bb thread (BB_THREAD_ID isn't set), so bb can't tell which review waits on it. Pass the review: bb review ready <review>." });
+  // A thread with nothing to do with it isn't told it's finished.
+  expect(await cli(h, "other", "ready")).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("No review's comments are waiting on this thread, a thread above it, or one under it.") });
   expect(await cli(h, "sub", "ready")).toEqual({ exitCode: 0, stdout: "Sent repo:feature back to the reviewer to re-review: 1 of 6 reported.", stderr: "" });
   await vi.waitFor(() => expect(agentMessages(h)).toHaveLength(1));
   expect(await turnOf(h)).toMatchObject({ group: "needs", reason: "fixes-ready", label: "Ready to re-review" });
@@ -200,6 +202,13 @@ test("bb review ready, from the main thread's subagent, makes it Ready with what
   await h.harness.behavior.callRpc("sendToSourceThread", { targetKey: "ref-1", comments: [AT[1]] });
   expect(await cli(h, "coder", "ready")).toMatchObject({ exitCode: 2, stderr: "Comments from 2 reviews wait on this thread: repo:other, repo:feature. Pass one: bb review ready <review>." });
   expect(await cli(h, "coder", "ready", "ref-2")).toMatchObject({ exitCode: 0, stdout: "Sent repo:other back to the reviewer to re-review: 0 of 1 reported." });
+});
+
+test("bb review ready with no review, from an orchestrator whose sub-thread is the main thread, finishes for it", async () => {
+  const h = host();
+  const store = await startPlugin(h.bb);
+  await sentSix(h, store);
+  expect(await cli(h, "orch", "ready")).toEqual({ exitCode: 0, stdout: "Sent repo:feature back to the reviewer to re-review: 0 of 6 reported.", stderr: "" });
 });
 
 test("a clicked Check now asks the review agent as you; the check infers what the main thread didn't report, marked, and never over its report", async () => {
