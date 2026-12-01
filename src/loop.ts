@@ -630,6 +630,10 @@ async function openWith(tx: AsyncStore, review: ReviewMeta, threadId: string): P
 export async function startMainThread(deps: Deps, targetKey: string, options: StartOptions = {}): Promise<Started> {
   const { bb, store } = deps;
   const { brief, choice = {}, fork = false, withOpenComments = false, setBy = "picker", from = "reviewer" } = options;
+  // A fork carries the thread it's of: its agent, and its machine.
+  if (fork && (choice.hostId || choice.providerId || choice.model || choice.reasoningLevel)) {
+    return { ok: false, error: "A fork keeps the old thread's agent and machine, so --fork doesn't take --machine, --provider, --model or --effort. Leave out --fork for a fresh thread on them, or leave them out to fork." };
+  }
   await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) return { ok: false, error: "This review no longer exists." };

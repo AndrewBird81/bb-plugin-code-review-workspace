@@ -369,6 +369,17 @@ test("Start a fresh thread from the Main thread tab, on a PR with no folder, sta
   expect(spawn.prompt).not.toMatch(/check out the branch/i);
 });
 
+test("New implementation agent with fork, on a PR with no folder, forks the main thread at the PR's head and links the fork", async () => {
+  const p = await ownPr();
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true, fork: true })).toMatchObject({ ok: true, threadId: "forked" });
+  expect(p.calls("threads.spawn")).toEqual([]);
+  expect(p.calls("threads.fork")).toEqual([expect.objectContaining({ sourceThreadId: "coder", environment: expect.objectContaining({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } }) })]);
+  expect(p.calls("threads.send").at(-1)!.input[0].text).toContain("You're a fork of @thread:coder");
+  const review = (await p.store.getReview("pr-1"))!;
+  expect(review.mainThread).toMatchObject({ threadId: "forked", origin: "forked", setBy: "picker" });
+  expect(review.implementers).toEqual([expect.objectContaining({ threadId: "coder" })]);
+});
+
 test("a GitHub item the review no longer has is left out of a Send, which says how many; with nothing left, it says so plainly", async () => {
   const p = await ownPr({ main: false, coder: null });
   expect(await p.rpc("sendToSourceThread", { targetKey: "pr-1", comments: [], threads: [THREAD.id, "PRR_gone"], force: true, thread: "fresh" })).toMatchObject({ ok: true, skipped: 1 });

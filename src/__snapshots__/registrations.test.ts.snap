@@ -1182,7 +1182,7 @@ exports[`the plugin registers the same RPC methods, tools, CLI subcommands, list
       },
       "type": "object",
     },
-    "instructions": "When the reviewer asks for a thread to work on the change, or a new one to take over, call start_main_thread with a brief of what they asked: no comment or line is needed. machine, provider, model and effort override Settings' Implementation agent; fork forks the main thread instead, which keeps what it knows and costs more. In a turn the reviewer didn't start, it does nothing: suggest it instead. Post, approve, merge, close or push only with these tools, never with gh, gh api or git push in your shell.",
+    "instructions": "When the reviewer asks for a thread to work on the change, or a new one to take over, call start_main_thread with a brief of what they asked: no comment or line is needed. machine, provider, model and effort override Settings' Implementation agent; fork forks the main thread instead, which keeps what it knows, its agent and machine, and costs more: don't pass machine, provider, model or effort with it. In a turn the reviewer didn't start, it does nothing: suggest it instead. Post, approve, merge, close or push only with these tools, never with gh, gh api or git push in your shell.",
     "name": "start_main_thread",
     "presentation": null,
   },

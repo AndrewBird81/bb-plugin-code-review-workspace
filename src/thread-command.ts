@@ -37,7 +37,8 @@ export const THREAD_USAGE = [
   "    --brief               what it's to do, in a line; pipe one line with --brief-stdin",
   "    --machine             a machine by id or name, for a thread in a new worktree",
   "    --provider/--model/--effort   the agent, over the Implementation agent",
-  "    --fork                fork the main thread instead, which keeps what it knows and costs more",
+  "    --fork                fork the main thread instead, which keeps what it knows, its agent and machine, and",
+  "                          costs more; it takes none of --machine, --provider, --model or --effort",
   "    --with-open-comments  send the draft's open comments with it, each with an id to report on",
   "  detach   leave the review with no main thread; the one it had is kept",
   "  <review> the review's id (api:feat-x, web#12), a PR's URL, owner/repo#n, or its key",
@@ -286,7 +287,7 @@ export function register(deps: ServeDeps) {
   bb.agents.registerTool({
     name: "start_main_thread",
     description: "Start a new implementation thread for this review and make it the main thread: in the review's folder, or for a PR with none, a new worktree at its head. With a main thread already, it takes over, told the old thread and the comments out with it. Use it for \"come up to speed on this PR\" too.",
-    instructions: `When the reviewer asks for a thread to work on the change, or a new one to take over, call start_main_thread with a brief of what they asked: no comment or line is needed. machine, provider, model and effort override Settings' Implementation agent; fork forks the main thread instead, which keeps what it knows and costs more. In a turn the reviewer didn't start, it does nothing: suggest it instead. ${ONLY_WITH_THESE_TOOLS}`,
+    instructions: `When the reviewer asks for a thread to work on the change, or a new one to take over, call start_main_thread with a brief of what they asked: no comment or line is needed. machine, provider, model and effort override Settings' Implementation agent; fork forks the main thread instead, which keeps what it knows, its agent and machine, and costs more: don't pass machine, provider, model or effort with it. In a turn the reviewer didn't start, it does nothing: suggest it instead. ${ONLY_WITH_THESE_TOOLS}`,
     parameters: z.object({
       brief: z.string().trim().max(20_000).optional().describe("What the thread is to do, in the reviewer's terms."),
       machine: z.string().max(200).optional().describe("A machine's id or name, for a thread in a new worktree."),

@@ -24,6 +24,9 @@ const KEY = "ref-1";
 
 interface T { title: string; archivedAt?: number | null; deletedAt?: number | null; visibility?: string; environmentId?: string | null }
 
+/** Whether BB refuses the next fork. */
+const forkFails = { refuse: false };
+
 function setup(asking: Awaited<ReturnType<Classify>>["asking"] = "direct", threads: Record<string, T> = { coder: { title: "Coder" }, orch: { title: "Orchestrator" }, old: { title: "Old", archivedAt: 5 } }) {
   let n = 0;
   const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: {
@@ -36,6 +39,10 @@ function setup(asking: Awaited<ReturnType<Classify>>["asking"] = "direct", threa
       spawn: async (args: any) => { const id = `new${++n}`; threads[id] = { title: args.title }; return { id, title: args.title, environmentId: null }; },
       send: async () => ({ ok: true, delivery: "sent" }),
       archive: async () => ({ ok: true }),
+      fork: async (args: any) => {
+        if (forkFails.refuse) throw new Error("HTTP 409: This thread can't be forked while it's running.");
+        threads.forked = { title: args.title }; return { id: "forked", title: args.title, environmentId: null };
+      },
       experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({ threads: threadIds.map((threadId) => ({ threadId, ancestorIds: [] })) }),
     },
     projects: { defaultExecutionOptions: async () => ({ providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto" }) },
@@ -205,4 +212,36 @@ test("what the reviewer types, in the page's message or a fresh thread's brief, 
   const prompt: string = s.spawns().at(-1)!.prompt;
   expect(prompt).toContain("\n\nFinish the retry.\n\n");
   expect(prompt).not.toContain("review agent");
+});
+
+test("--fork forks the main thread where a fresh one goes and links the fork, keeping the old one; BB refusing it says to leave out --fork", async () => {
+  const s = setup();
+  await review(s.store, { feature: { environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feature", baseRef: "main", repo: "acme/api" }, mainThread: { threadId: "coder", environmentId: "env1", origin: "adopted", since: 1 } });
+  forkFails.refuse = true;
+  const refused = await s.cli(["new", KEY, "--fork"]);
+  forkFails.refuse = false;
+  expect(refused).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("Couldn’t fork Coder: HTTP 409") });
+  expect(refused.stderr).toContain("Leave out --fork for a fresh thread.");
+  expect((await s.store.getReview(KEY))!.mainThread?.threadId).toBe("coder");
+  const started = await s.cli(["new", KEY, "--fork", "--brief", "Carry on.", "--json"]);
+  expect(started.exitCode, started.stderr).toBe(0);
+  expect(JSON.parse(started.stdout!)).toMatchObject({ threadId: "forked" });
+  expect(s.harness.inspection.sdk.callsTo("threads.fork").map((call) => call[0] as any).at(-1)).toMatchObject({ sourceThreadId: "coder", environment: { type: "reuse", environmentId: "env1" } });
+  expect(s.spawns()).toHaveLength(0);
+  expect(s.sends().at(-1)).toMatchObject({ threadId: "forked" });
+  const now = (await s.store.getReview(KEY))!;
+  expect(now.mainThread).toMatchObject({ threadId: "forked", origin: "forked", setBy: "cli", brief: "Carry on." });
+  expect(now.implementers).toEqual([expect.objectContaining({ threadId: "coder" })]);
+});
+
+test("a fork keeps the old thread's agent and machine: --fork with --machine, --provider, --model or --effort is refused, from the CLI, the tool and the RPC", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  for (const extra of [["--model", "opus"], ["--provider", "claude"], ["--effort", "high"], ["--machine", "MaxBook"]]) {
+    expect(await s.cli(["new", KEY, "--fork", ...extra])).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("A fork keeps the old thread's agent and machine") });
+  }
+  expect(toolText(await s.tool("start_main_thread", { fork: true, model: "opus" }))).toContain("A fork keeps the old thread's agent and machine");
+  expect(await s.loop.handlers.setMainThread({ targetKey: KEY, fresh: true, fork: true, effort: "high" } as never)).toMatchObject({ ok: false, error: expect.stringContaining("A fork keeps the old thread's agent and machine") });
+  expect(s.harness.inspection.sdk.callsTo("threads.fork")).toHaveLength(0);
+  expect(s.spawns()).toHaveLength(0);
 });
