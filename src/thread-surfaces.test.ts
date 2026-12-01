@@ -173,7 +173,9 @@ test("a review re-homed to its fixer's worktree opens as it is from the fixer's 
   expect(cli).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("(pr-1), as it was; nothing was rebuilt") });
   expect((await store.listReviews()).map((review) => review.targetKey)).toEqual(["pr-1"]);
   expect((await store.getReview("pr-1"))?.mainThread?.threadId).toBe("fixer1");
-  expect(s.calls).toEqual([]);
+  // Only its Diff line's count of commits: no diff read.
+  expect(s.calls.filter((call) => call.method !== "workspaceStatus")).toEqual([]);
+  expect(cli.stdout).toContain("Diff: ");
   expect(s.spawns).toEqual([]);
 });
 

@@ -1804,3 +1804,37 @@ test("read_changes_since_review compares a folder's Send with the folder now, an
   expect(toolText(offline)).toContain("MaxBook is offline");
   expect(toolText(offline)).not.toMatch(/No changes/);
 });
+
+test("bb review says what the folder's diff is against, and the next candidate with how to choose it", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { mergeBaseBranch: "main" }, refs: { main: { ahead: 40 }, "origin/main": { ahead: 3 }, [BASE_SHA]: { ahead: 3 } } });
+  const started = await run(s, "main");
+  expect(started.stdout).toContain("Diff: 3 commits, 1 file vs origin/main (automatic)");
+  expect(started.stdout).toContain("Next candidate: main, 40 commits back. To diff against it: `bb review --base main`.");
+  await settled(s);
+  const chose = await run(s, "main", ["--base", "main"]);
+  expect(chose.stdout).toContain("vs main (chosen)");
+  expect(chose.stdout).not.toContain("Next candidate");
+});
+
+test("a detached folder, as a jj checkout is, is reviewed: keyed by the branch at its HEAD, else by the folder, and its moving head neither pauses nor renames it", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 }, "origin/main": { ahead: 2 }, "feat/jj": { ahead: 0 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/jj"], selectedBranch: null }) };
+  const started = await run(s, "main");
+  expect(started.exitCode).toBe(0);
+  const bookmark = featureKey("env1", "feat/jj");
+  expect((await s.store.getReview(bookmark))?.feature).toMatchObject({ branch: "feat/jj", detached: true, baseRef: "main" });
+  await settled(s);
+  // jj moves HEAD with each change: off the bookmark, it's the same review, current, never paused or followed.
+  s.folder.refs = { main: { ahead: 3 }, "origin/main": { ahead: 3 } };
+  const check = await checkFeature(s.deps, bookmark);
+  expect(check.state).not.toBe("paused");
+  expect((await s.store.getReview(bookmark))?.feature).toMatchObject({ branch: "feat/jj", pausedOn: null });
+  expect((await s.store.getReview(bookmark))?.feature?.headSha).toBeUndefined();
+  expect((await run(s, "main")).stdout).toContain(`(${bookmark}), as it was`);
+  expect((await s.store.listReviews()).map((r) => r.targetKey)).toEqual([bookmark]);
+  // A detached folder with no branch at HEAD, and none reviewed before, is keyed by the folder.
+  const t = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 } } });
+  t.folder.answers = { branches: () => ({ branches: ["main"], selectedBranch: null }) };
+  expect((await run(t, "main")).exitCode).toBe(0);
+  expect((await t.store.getReview(featureKey("env1", "@detached")))?.feature).toMatchObject({ branch: "@detached", detached: true });
+});

@@ -12,7 +12,7 @@ import { beginGuide, guideWriterUnavailable, stopGuide } from "./generate";
 import { pruneDiffs } from "./feedback-view";
 import { readPrSnapshot } from "./pr-snapshot";
 import { prHead } from "./own-pr";
-import { ensureGitHeaders, splitPatchByFile } from "./patch";
+import { changedFiles, ensureGitHeaders, splitPatchByFile } from "./patch";
 import { normalizedFileHash } from "./diff-hash";
 import { machineStatus } from "./machines";
 import { identityIn, placeFacts, remoteRepo } from "./review-places";
@@ -446,9 +446,36 @@ export async function runFeatureCommand(deps: Deps, command: FeatureCommand, ctx
       : command.base ? `Its diff is against ${command.base}, which you chose. \`bb review --base ''\` goes back to the automatic base.`
       : `Its diff is against the automatic base again: ${shown}.`);
   }
+  lines.push(...await diffLines(deps, (await store.getReview(key))!, folder));
   if (changed) deps.changed(key);
   return { exitCode: failed ? 1 : 0, stdout: lines.join("\n") };
 }
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/**
+ * What `bb review` says of a folder's diff, so an agent can check its base: how many commits and files, against what and
+ * why; the base gone, if it is; and with an automatic base, the next one it could be against, and how to choose it.
+ */
+async function diffLines(deps: Deps, review: ReviewMeta, folder: Folder): Promise<string[]> {
+  const feature = review.feature;
+  if (!feature) return [];
+  const { bb, store } = deps;
+  const pr = review.kind === "pr";
+  const base = pr ? review.base ?? feature.baseRef : feature.baseRef;
+  const from = pr || feature.baseFrom === "pr" ? "PR" : feature.baseFrom ?? (feature.chosenBase ? "chosen" : "automatic");
+  const [since, patch] = await Promise.all([commitsSince(bb, feature.environmentId, feature.mergeBaseRef ?? base), store.patch(key(review))]);
+  const files = changedFiles(patch).length;
+  const lines = [`Diff: ${since ? `${plural(since.ahead, "commit")}, ` : ""}${plural(files, "file")} vs ${base} (${from})`];
+  if (!pr && feature.baseNotice) lines.push(feature.baseNotice);
+  if (from === "automatic") {
+    const candidates = await baseCandidates(bb, folder.env, { exclude: [folder.env.branchName, feature.branch, feature.workBranch], repo: feature.repo, gh: deps.gh.runGh }).catch(() => []);
+    const next = candidates.find((candidate) => candidate.ref !== base);
+    if (next) lines.push(`Next candidate: ${next.ref}, ${plural(next.ahead, "commit")} back. To diff against it: \`bb review --base ${next.ref}\`.`);
+  }
+  return lines;
+}
+const key = (review: ReviewMeta) => review.targetKey;
 
 /** What a feature review's page says about its folder. */
 export interface FeatureCheck {
