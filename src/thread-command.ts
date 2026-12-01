@@ -307,7 +307,7 @@ export function register(deps: ServeDeps) {
         if ("error" in found) return failed(`Not started: ${found.error}`);
         choice.hostId = found.hostId;
       }
-      const options: StartOptions = { ...brief ? { brief } : {}, choice, fork: !!fork, setBy: "agent" };
+      const options: StartOptions = { ...brief ? { brief } : {}, choice, fork: !!fork, setBy: "agent", from: "agent" };
       const started = await startMainThread(deps, start.targetKey, options);
       if (!started.ok) return failed(`Not started: ${started.error}`);
       await note(start.targetKey, `Started ${started.title ?? started.threadId} as the main thread${fork ? ", a fork" : ""}`, start.turn);
@@ -328,7 +328,7 @@ export function register(deps: ServeDeps) {
       if ("refused" in start) return start.refused;
       let sent: Awaited<ReturnType<typeof sendMessage>>;
       try {
-        sent = await sendMessage(deps, start.targetKey, text, force);
+        sent = await sendMessage(deps, start.targetKey, text, force, "agent");
       } catch (failure) {
         return failed(`Not sent: ${error(failure)}`);
       }

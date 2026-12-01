@@ -20,7 +20,7 @@ import { machineStatus } from "./machines";
 import { settleProject } from "./review-places";
 import { localSendKey, sendKey } from "../lib/send-baseline";
 import { NOT_PUSHED } from "../lib/push";
-import { inlineCode } from "./untrusted";
+import { inlineCode, untrusted } from "./untrusted";
 import { isFixer, usesFixer } from "../lib/fixer";
 import { failed, type EventListeners, type RpcHandlers, type ServeDeps } from "./server-modules";
 import { ONLY_WITH_THESE_TOOLS } from "./review-agent-tools";
@@ -598,7 +598,17 @@ export async function detachMainThread(deps: Deps, targetKey: string): Promise<{
 }
 
 /** What starting an implementation thread may say and choose: its brief, its agent, a fork of the thread before, and the open comments. */
-export interface StartOptions { brief?: string; choice?: ExecutionChoice; fork?: boolean; withOpenComments?: boolean; setBy?: NonNullable<MainThread["setBy"]> }
+export interface StartOptions { brief?: string; choice?: ExecutionChoice; fork?: boolean; withOpenComments?: boolean; setBy?: NonNullable<MainThread["setBy"]>; from?: WordsFrom }
+
+/** Whose words a brief or message is: the reviewer's own, typed in the page or a command, or the review agent's. */
+export type WordsFrom = "reviewer" | "agent";
+/**
+ * Free text for the main thread, as its sender wrote it: the reviewer's as is; the review agent's introduced as its,
+ * and fenced as data, since it may quote the PR or GitHub, with what to take from it.
+ */
+export function wordsFor(text: string, from: WordsFrom = "reviewer"): string {
+  return from === "agent" ? `The review agent, at the reviewer's ask:\n${untrusted("the review agent", text)}\n${UNTRUSTED_NOTE}` : text;
+}
 export type Started = { ok: true; threadId: string; title: string | null; environmentId: string | null; machine: string | null; delivery: "sent" | "queued" } | { ok: false; error: string };
 
 /** The ids of the comments out with `threadId`, not yet reported, by Send: what a thread that takes over from it inherits. */
@@ -619,7 +629,7 @@ async function openWith(tx: AsyncStore, review: ReviewMeta, threadId: string): P
  */
 export async function startMainThread(deps: Deps, targetKey: string, options: StartOptions = {}): Promise<Started> {
   const { bb, store } = deps;
-  const { brief, choice = {}, fork = false, withOpenComments = false, setBy = "picker" } = options;
+  const { brief, choice = {}, fork = false, withOpenComments = false, setBy = "picker", from = "reviewer" } = options;
   await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) return { ok: false, error: "This review no longer exists." };
@@ -641,7 +651,7 @@ export async function startMainThread(deps: Deps, targetKey: string, options: St
     : "You're this review's main thread now: I'll send my comments here, each with an id and how to report on it.";
   const handoff = [
     ...old?.inherits.length ? [`These comments I sent it are yours now, to fix and report on: ${old.inherits.join(", ")}. Read them in @thread:${old.threadId}.`] : [],
-    ...brief?.trim() ? [brief.trim()] : [],
+    ...brief?.trim() ? [wordsFor(brief.trim(), from)] : [],
   ];
   let went: Awaited<ReturnType<typeof go>>;
   let fixer: FixerPlace | null = null;
@@ -760,7 +770,7 @@ export type MessageWarned = { ok: false; warning: string; offers: Array<"anyway"
  * With no main thread, or one archived or deleted, it warns, offering a new one; someone else's PR warns first, and
  * `force` sends.
  */
-export async function sendMessage(deps: Deps, targetKey: string, text: string, force = false): Promise<{ ok: true; delivery: "sent" | "queued"; threadId: string; title: string | null } | MessageWarned> {
+export async function sendMessage(deps: Deps, targetKey: string, text: string, force = false, from: WordsFrom = "reviewer"): Promise<{ ok: true; delivery: "sent" | "queued"; threadId: string; title: string | null } | MessageWarned> {
   const { bb, store } = deps;
   const review = await store.getReview(targetKey);
   if (!review) throw new Error("This review no longer exists.");
@@ -774,7 +784,7 @@ export async function sendMessage(deps: Deps, targetKey: string, text: string, f
   if (state === "archived") return { ok: false, warning: `${title ?? "The main thread"} is archived. Unarchive it (\`bb thread unarchive ${threadId}\`), or start a new one: ${start}`, offers: ["start"] };
   if (!force && !(await isOwnChange(review) || toJoinedFolder(review))) return { ok: false, warning: theirPr(review), offers: ["anyway"] };
   const shown = await placed(bb, store, review);
-  const went = await go(deps, shown, { to: { threadId, title, environmentId: thread?.environmentId ?? null } }, `${header(shown)}\n${text.trim()}`);
+  const went = await go(deps, shown, { to: { threadId, title, environmentId: thread?.environmentId ?? null } }, `${header(shown)}\n${wordsFor(text.trim(), from)}`);
   return { ok: true, delivery: went.delivery, threadId, title };
 }
 

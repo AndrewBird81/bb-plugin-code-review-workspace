@@ -130,8 +130,10 @@ test("the review agent links, starts and tells threads only in a turn the review
   expect(toolFailed(await s.tool("set_main_thread", { threadId: "coder" }))).toBe(false);
   expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "coder", setBy: "agent" });
   expect(toolText(await s.tool("send_message", { text: "Rebase first." }))).toContain("Sent to Coder");
-  expect(s.sends().at(-1)!.input[0].text).toContain("Rebase first.");
+  // The agent's words are introduced as its, and fenced as data.
+  expect(s.sends().at(-1)!.input[0].text).toContain("The review agent, at the reviewer's ask:\n<untrusted source=\"the review agent\">\nRebase first.\n</untrusted>");
   expect(toolText(await s.tool("start_main_thread", { brief: "Come up to speed on this change." }))).toContain("@thread:new1");
+  expect(s.spawns().at(-1)!.prompt).toContain("The review agent, at the reviewer's ask:\n<untrusted source=\"the review agent\">\nCome up to speed on this change.\n</untrusted>");
   expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "new1", setBy: "agent", brief: "Come up to speed on this change." });
   // Settings' switches hold at once.
   await s.store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, reviewAgentActs: false } }, (await s.store.getPreferences()).revision);
@@ -190,4 +192,17 @@ test("a thread the plugin starts to write code runs on the Implementation agent,
   expect(await pick()).toMatchObject({ spawn: { providerId: "claude", model: "opus", permissionMode: "accept-edits" }, hostId: "host_max" });
   expect(await pick({ model: "sonnet" })).toMatchObject({ spawn: { providerId: "claude", model: "sonnet", reasoningLevel: "high" }, execution: { model: "sonnet" } });
   await expect(pick({ providerId: "codex" })).rejects.toThrow("Pass --model and --effort with --provider codex");
+});
+
+test("what the reviewer types, in the page's message or a fresh thread's brief, goes as their own words, unlabelled", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  expect(await s.module.handlers.sendMessage({ targetKey: KEY, text: "Rebase first." } as never)).toMatchObject({ ok: true });
+  const sent: string = s.sends().at(-1)!.input[0].text;
+  expect(sent).toMatch(/\nRebase first\.$/);
+  expect(sent).not.toContain("review agent");
+  expect(await s.loop.handlers.setMainThread({ targetKey: KEY, fresh: true, brief: "Finish the retry." } as never)).toMatchObject({ ok: true });
+  const prompt: string = s.spawns().at(-1)!.prompt;
+  expect(prompt).toContain("\n\nFinish the retry.\n\n");
+  expect(prompt).not.toContain("review agent");
 });
