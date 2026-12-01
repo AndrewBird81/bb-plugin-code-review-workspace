@@ -1,0 +1,176 @@
+// A review's implementation thread (src/thread-command.ts): bb review thread shows, sets, starts and detaches it; the
+// review agent's set_main_thread, start_main_thread and send_message, only in a turn the reviewer started; reviews from
+// before 1.18.0 keep their thread; and what a thread the plugin starts to write code runs on.
+import { expect, test, vi } from "vitest";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+
+const runGh = vi.hoisted(() => vi.fn(async () => ({ stdout: "", stderr: "no GitHub here", code: 1 })));
+vi.mock("./gh", async (orig) => ({ ...(await orig<any>()), runGh }));
+
+import { register } from "./thread-command";
+import { register as registerLoop, adoptSourceThreads } from "./loop";
+import { register as registerReports } from "./reports";
+import { implementationExecution } from "./fix-handoff";
+import { computeTurn } from "../lib/turn";
+import { defaultPreferences } from "./preferences";
+import { testStore } from "./test-store.test-support";
+import { toolFailed, toolText } from "./fake-host.test-support";
+import type { Classify } from "./asking";
+import type { ServeDeps } from "./server-modules";
+
+const PATCH = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"].join("\n");
+const AT = { file: "src/a.ts", line: 2, side: "RIGHT" as const };
+const KEY = "ref-1";
+
+interface T { title: string; archivedAt?: number | null; environmentId?: string | null }
+
+function setup(asking: Awaited<ReturnType<Classify>>["asking"] = "direct", threads: Record<string, T> = { coder: { title: "Coder" }, orch: { title: "Orchestrator" }, old: { title: "Old", archivedAt: 5 } }) {
+  let n = 0;
+  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: {
+    threads: {
+      get: async ({ threadId }: { threadId: string }) => {
+        const thread = threads[threadId];
+        if (!thread) throw Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
+        return { id: threadId, titleFallback: null, archivedAt: null, deletedAt: null, environmentId: null, status: "idle", visibility: "visible", ...thread };
+      },
+      spawn: async (args: any) => { const id = `new${++n}`; threads[id] = { title: args.title }; return { id, title: args.title, environmentId: null }; },
+      send: async () => ({ ok: true, delivery: "sent" }),
+      archive: async () => ({ ok: true }),
+      experimental_listAncestors: async ({ threadIds }: { threadIds: string[] }) => ({ threads: threadIds.map((threadId) => ({ threadId, ancestorIds: [] })) }),
+    },
+    projects: { defaultExecutionOptions: async () => ({ providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto" }) },
+    hosts: { list: async () => [{ id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } }] },
+    system: { config: async () => ({ primaryHostId: "host_max" }) },
+  } as any });
+  const store = testStore(bb);
+  const changed = vi.fn();
+  const classify = vi.fn<Classify>(async () => ({ asking, message: { id: "creq_1", text: "do it", at: 1, senderThreadId: null } }));
+  const deps = { bb, store, changed, classify, fromOwnAgent: async () => false, sync: { turnOf: async (review: any) => computeTurn(review), evaluate: async () => {} } } as unknown as ServeDeps;
+  const loop = registerLoop(deps);
+  const module = register(deps);
+  const reports = registerReports(deps);
+  const cli = async (args: string[], threadId?: string): Promise<{ exitCode: number; stdout?: string; stderr?: string }> => module.commands.thread(args, { ...threadId ? { threadId } : {} }, undefined);
+  const tool = (name: string, input: Record<string, unknown>) => harness.behavior.callAgentTool(name, input, { threadId: "agent-1" });
+  const spawns = () => harness.inspection.sdk.callsTo("threads.spawn").map((call) => call[0] as any);
+  const sends = () => harness.inspection.sdk.callsTo("threads.send").map((call) => call[0] as any);
+  return { bb, harness, store, cli, tool, spawns, sends, module, reports, threads, loop };
+}
+
+async function review(store: ReturnType<typeof setup>["store"], over: Record<string, unknown> = {}) {
+  await store.saveReview({ targetKey: KEY, kind: "ref", gitRef: "main...feature", status: "ready", createdAt: 1, projectId: "p1", cwd: "/repo" });
+  await store.setLifecycle(KEY, over);
+  await store.savePatch(KEY, PATCH);
+  await store.upsertDraftComment(KEY, { ...AT, body: "Name b better." });
+  await store.setAssistantThread(KEY, "agent-1");
+}
+
+test("bb review thread shows none and names the next command; set links a thread or self, refusing an archived one with what to run", async () => {
+  const s = setup();
+  await review(s.store, { sourceThreadId: "coder" });
+  expect(await s.cli([KEY])).toMatchObject({ exitCode: 0, stdout: expect.stringContaining(`Link one with \`bb review thread set ${KEY} <thread-id|self>\``) });
+  expect(await s.cli(["set", KEY, "old"])).toMatchObject({ exitCode: 1, stderr: "Old is archived. Unarchive it first (`bb thread unarchive old`), or choose another." });
+  expect(await s.cli(["set", KEY, "self"])).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("Pass the thread's id") });
+  expect(await s.cli(["set", KEY, "self"], "orch")).toMatchObject({ exitCode: 0 });
+  expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "orch", origin: "adopted", setBy: "cli" });
+  const shown = JSON.parse((await s.cli([KEY, "--json"])).stdout!);
+  expect(shown).toMatchObject({ review: KEY, mainThreadId: "orch", title: "Orchestrator", state: "open", setBy: "cli", implementers: [], openSends: [], waitsOnThreadId: null });
+  expect(await s.cli(["new", KEY, "--brief-file", "-"])).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("--brief-stdin") });
+});
+
+test("bb review thread new with a main thread hands over: briefed with the old thread and the comments out with it, which move to the new thread, so report and ready work there", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  await s.loop.handlers.sendToSourceThread({ targetKey: KEY, comments: [AT] } as never);
+  expect(JSON.parse((await s.cli([KEY, "--json"])).stdout!)).toMatchObject({ openSends: ["c1"], waitsOnThreadId: "coder" });
+  const started = await s.cli(["new", KEY, "--brief", "Come up to speed and finish c1.", "--provider", "claude", "--model", "opus", "--effort", "high", "--json"]);
+  expect(started.exitCode, started.stderr).toBe(0);
+  expect(JSON.parse(started.stdout!)).toMatchObject({ threadId: "new1", environmentId: null });
+  const [spawn] = s.spawns();
+  // The call's agent, over the Implementation agent and the project's.
+  expect(spawn).toMatchObject({ providerId: "claude", model: "opus", reasoningLevel: "high" });
+  expect(spawn.prompt).toContain("You take over from @thread:coder");
+  expect(spawn.prompt).toContain("These comments I sent it are yours now, to fix and report on: c1.");
+  expect(spawn.prompt).toContain("Come up to speed and finish c1.");
+  const now = (await s.store.getReview(KEY))!;
+  expect(now.mainThread).toMatchObject({ threadId: "new1", origin: "fresh", setBy: "cli", brief: "Come up to speed and finish c1.", execution: { providerId: "claude", model: "opus", reasoningLevel: "high" } });
+  // The old thread is kept, not archived.
+  expect(now.implementers).toEqual([expect.objectContaining({ threadId: "coder", until: expect.any(Number) })]);
+  expect(s.harness.inspection.sdk.callsTo("threads.archive")).toHaveLength(0);
+  expect(now.sends!.map((send) => send.threadId)).toEqual(["new1"]);
+  expect(await s.reports.commands.ready([], { threadId: "new1" }, undefined)).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("back to the reviewer") });
+});
+
+test("bb review thread detach leaves no main thread and keeps the old one; one thread may be the main thread of several reviews", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  await s.store.saveReview({ targetKey: "ref-2", kind: "ref", gitRef: "main...other", status: "ready", createdAt: 2, projectId: "p1", cwd: "/repo" });
+  expect(await s.cli(["set", "ref-2", "coder"])).toMatchObject({ exitCode: 0 });
+  expect((await s.store.getReview("ref-2"))!.mainThread?.threadId).toBe("coder");
+  expect((await s.store.getReview(KEY))!.mainThread?.threadId).toBe("coder");
+  expect(await s.cli(["detach", KEY])).toMatchObject({ exitCode: 0 });
+  const now = (await s.store.getReview(KEY))!;
+  expect(now.mainThread).toBeNull();
+  expect(now.implementers).toEqual([expect.objectContaining({ threadId: "coder", until: expect.any(Number) })]);
+  expect(await s.cli(["detach", KEY])).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("bb review thread set") });
+});
+
+test("the review agent links, starts and tells threads only in a turn the reviewer started, and with no main thread send_message offers start_main_thread", async () => {
+  const quiet = setup("unattended");
+  await review(quiet.store);
+  for (const [name, input] of [["set_main_thread", { threadId: "coder" }], ["start_main_thread", {}], ["send_message", { text: "Rebase first." }]] as const) {
+    const out = await quiet.tool(name, input);
+    expect(toolFailed(out)).toBe(true);
+    expect(toolText(out)).toContain("a turn the reviewer didn't start");
+  }
+  expect(quiet.spawns()).toHaveLength(0);
+
+  const s = setup();
+  await review(s.store);
+  expect(toolText(await s.tool("send_message", { text: "Rebase first." }))).toMatch(/no main thread.*start_main_thread/s);
+  expect(toolFailed(await s.tool("set_main_thread", { threadId: "coder" }))).toBe(false);
+  expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "coder", setBy: "agent" });
+  expect(toolText(await s.tool("send_message", { text: "Rebase first." }))).toContain("Sent to Coder");
+  expect(s.sends().at(-1)!.input[0].text).toContain("Rebase first.");
+  expect(toolText(await s.tool("start_main_thread", { brief: "Come up to speed on this change." }))).toContain("@thread:new1");
+  expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "new1", setBy: "agent", brief: "Come up to speed on this change." });
+  // Settings' switches hold at once.
+  await s.store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, reviewAgentActs: false } }, (await s.store.getPreferences()).revision);
+  expect(toolText(await s.tool("send_message", { text: "Again." }))).toContain("only draft now");
+});
+
+test("someone else's PR asks first: the agent's tools warn, and force goes on", async () => {
+  const s = setup();
+  await s.store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, author: "per", head: "x", status: "ready", createdAt: 1, projectId: "p1" });
+  await s.store.setLifecycle("pr-1", { ownPr: false });
+  await s.store.setAssistantThread("pr-1", "agent-1");
+  expect(toolText(await s.tool("set_main_thread", { threadId: "coder" }))).toContain("@per’s PR");
+  expect((await s.store.getReview("pr-1"))!.mainThread ?? null).toBeNull();
+  expect(toolFailed(await s.tool("set_main_thread", { threadId: "coder", force: true }))).toBe(false);
+  expect((await s.store.getReview("pr-1"))!.mainThread?.threadId).toBe("coder");
+});
+
+test("reviews from before 1.18.0 keep the thread bb review ran in as their main thread, once, adopted by bb review", async () => {
+  const s = setup();
+  await review(s.store, { sourceThreadId: "coder", sourceThreadAt: 7 });
+  await s.store.saveReview({ targetKey: "ref-agent", kind: "ref", gitRef: "x", status: "ready", createdAt: 2, projectId: "p1" });
+  await s.store.setLifecycle("ref-agent", { sourceThreadId: "agent-9" });
+  await s.store.setAssistantThread("ref-agent", "agent-9");
+  expect(await adoptSourceThreads(s.bb, s.store)).toEqual([KEY]);
+  expect((await s.store.getReview(KEY))!.mainThread).toEqual({ threadId: "coder", environmentId: null, origin: "adopted", since: 7, setBy: "bb review" });
+  expect((await s.store.getReview("ref-agent"))!.mainThread ?? null).toBeNull();
+  // Once: a review opened since, from a thread, isn't linked at the next start.
+  await s.store.saveReview({ targetKey: "ref-3", kind: "ref", gitRef: "y", status: "ready", createdAt: 3, projectId: "p1" });
+  await s.store.setLifecycle("ref-3", { sourceThreadId: "orch" });
+  expect(await adoptSourceThreads(s.bb, s.store)).toEqual([]);
+});
+
+test("a thread the plugin starts to write code runs on the Implementation agent, else the project's defaults, never the review agent's; a call's own choice beats both", async () => {
+  const s = setup();
+  const pick = (choice = {}) => implementationExecution(s.bb, s.store, "p1", choice);
+  await s.store.savePreferences({ ...defaultPreferences, assistantAgent: { providerId: "pi", model: "local", reasoningLevel: "low", permissionMode: "auto" } }, 0);
+  expect(await pick()).toEqual({ spawn: {} });
+  await s.store.savePreferences({ ...(await s.store.getPreferences()).preferences, implementationAgent: { hostId: "host_max", providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } }, 1);
+  expect(await pick()).toMatchObject({ spawn: { providerId: "claude", model: "opus", permissionMode: "accept-edits" }, hostId: "host_max" });
+  expect(await pick({ model: "sonnet" })).toMatchObject({ spawn: { providerId: "claude", model: "sonnet", reasoningLevel: "high" }, execution: { model: "sonnet" } });
+  await expect(pick({ providerId: "codex" })).rejects.toThrow("Pass --model and --effort with --provider codex");
+});

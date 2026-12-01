@@ -313,6 +313,17 @@ test("bb review records the thread it ran in as the review's source thread, neve
   expect((await store.getReview(key))?.sourceThreadId).toBe("fixer");
 });
 
+test("opening a PR's review isn't linking it: the thread bb review <PR> ran in isn't its main thread, and a Send has nowhere to go", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {}, get: async () => ({ title: null }) } } as any });
+  await plugin(bb);
+  const store = testStore(bb);
+  expect(await harness.behavior.runCli([url], { threadId: "coder", projectId: "p1", cwd: process.cwd() })).toMatchObject({ exitCode: 0 });
+  const review = (await store.getReview(key))!;
+  expect(review.sourceThreadId).toBe("coder");
+  expect(review.mainThread ?? null).toBeNull();
+  expect(await harness.behavior.callRpc("getSourceThread", { targetKey: key })).toEqual({ thread: null });
+});
+
 test("bb review links to the review where BB has an app URL, and says to open the panel where it hasn't, or with its switch off", async () => {
   // The guide is still building when the command runs again.
   const linked = createFakePluginHost({ pluginId: "code-review-workspace", appUrl: "https://bb.example/", sdk: { threads: { spawn: async () => ({ id: "th_1" }), wait: () => new Promise(() => {}), archive: async () => {}, stop: async () => {} } } });
