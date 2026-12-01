@@ -837,7 +837,11 @@ export function register(deps: ServeDeps) {
     },
     async setMainThread(input) {
       if (!await sendOn()) return { ok: false, error: off };
-      return "fresh" in input ? startMainThread(deps, input.targetKey) : setMainThread(deps, input.targetKey, input.threadId);
+      if (!("fresh" in input)) return setMainThread(deps, input.targetKey, input.threadId);
+      const { targetKey, brief, machine, provider, model, effort, fork, withOpenComments } = input;
+      const choice: ExecutionChoice = { ...machine ? { hostId: machine } : {}, ...provider ? { providerId: provider } : {}, ...model ? { model } : {}, ...effort ? { reasoningLevel: effort } : {} };
+      const started = await startMainThread(deps, targetKey, { ...brief ? { brief } : {}, choice, fork, withOpenComments, setBy: "picker" });
+      return started.ok ? { ok: true, threadId: started.threadId } : started;
     },
   } satisfies Partial<RpcHandlers>;
 
