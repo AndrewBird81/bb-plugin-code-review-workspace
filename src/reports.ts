@@ -54,6 +54,8 @@ export const READY_USAGE = [
 const NOTE_LIMIT = 2_000;
 /** The most events bb gives in one page. */
 const EVENT_PAGE = 100;
+/** The most threads bb places in one listAncestors call. */
+const ANCESTOR_PAGE = 200;
 /** How far a request to a thread may seem to come before the Send that queued it, by the two clocks. */
 const CLOCK_SLACK = 60_000;
 const SHA = /^[0-9a-f]{7,40}$/i;
@@ -104,10 +106,14 @@ export function register(deps: ServeDeps) {
   };
   /** The threads comments wait on that work under `threadId`, as BB says; none when it can't. */
   const threadsUnder = async (threadId: string, reviews: readonly ReviewMeta[]): Promise<Set<string>> => {
-    const waiting = [...new Set(reviews.flatMap((review) => (review.sends ?? []).filter((send) => send.readyAt === undefined).map((send) => send.threadId)))].slice(0, 200);
-    if (!waiting.length) return new Set();
-    const listed = await bb.sdk.threads.experimental_listAncestors?.({ threadIds: waiting }).catch(() => null);
-    return new Set(listed?.threads.filter((thread) => thread.ancestorIds.includes(threadId)).map((thread) => thread.threadId) ?? []);
+    const waiting = [...new Set(reviews.flatMap((review) => (review.sends ?? []).filter((send) => send.readyAt === undefined).map((send) => send.threadId)))];
+    const under = new Set<string>();
+    // BB takes 200 threads a call: every waiting thread is asked about, a page at a time.
+    for (let i = 0; i < waiting.length; i += ANCESTOR_PAGE) {
+      const listed = await bb.sdk.threads.experimental_listAncestors?.({ threadIds: waiting.slice(i, i + ANCESTOR_PAGE) }).catch(() => null);
+      for (const thread of listed?.threads ?? []) if (thread.ancestorIds.includes(threadId)) under.add(thread.threadId);
+    }
+    return under;
   };
   /** Why a command can't run from here: a review's own agent, or a thread one of them started; one bb can't place fails closed. */
   const refused = (ownReview: string | undefined, threadId: string | undefined) => refusedFromAgents(deps, ownReview, threadId, NOT_FROM_AGENTS);

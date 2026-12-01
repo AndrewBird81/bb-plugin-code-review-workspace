@@ -211,6 +211,24 @@ test("bb review ready with no review, from an orchestrator whose sub-thread is t
   expect(await cli(h, "orch", "ready")).toEqual({ exitCode: 0, stdout: "Sent repo:feature back to the reviewer to re-review: 0 of 6 reported.", stderr: "" });
 });
 
+test("bb review ready from an orchestrator finds its sub-thread's review past the first 200 threads waiting", async () => {
+  const h = host();
+  const store = await startPlugin(h.bb);
+  // 250 other reviews wait on threads of their own, before the one under orch.
+  for (let i = 0; i < 250; i++) {
+    await store.saveReview({ targetKey: `ref-x${i}`, kind: "ref", gitRef: `x${i}`, status: "ready", createdAt: 100 + i, projectId: "p1", cwd: "/repo" });
+    await store.setLifecycle(`ref-x${i}`, { sends: [{ n: 1, at: 1, threadId: `t${i}`, ids: [] }], fixes: { sent: 1, reported: 0, inferred: 0, checked: 0, fixed: 0 } });
+  }
+  await sentSix(h, store);
+  const asked: number[] = [];
+  h.harness.inspection.sdk.stub("threads.experimental_listAncestors" as any, (async ({ threadIds }: { threadIds: string[] }) => {
+    asked.push(threadIds.length);
+    return { threads: threadIds.map((id) => ({ threadId: id, ancestorIds: id === "coder" ? ["orch"] : [] })) };
+  }) as any);
+  expect(await cli(h, "orch", "ready")).toMatchObject({ exitCode: 0, stdout: "Sent repo:feature back to the reviewer to re-review: 0 of 6 reported." });
+  expect(Math.max(...asked)).toBeLessThanOrEqual(200);
+});
+
 test("a clicked Check now asks the review agent as you; the check infers what the main thread didn't report, marked, and never over its report", async () => {
   const h = host();
   const store = await startPlugin(h.bb);
