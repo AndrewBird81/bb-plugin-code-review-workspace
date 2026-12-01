@@ -24,6 +24,7 @@ import { SnoozeChoices } from "./SnoozeChoices";
 import { useReviewActions } from "./ReviewActions";
 import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { timeAgo } from "./time-ago";
+import { FolderBase } from "./reading/DiffOptions";
 
 /** A text button in a line of text is 44px tall on a coarse pointer, its words centred in it. */
 const TOUCH_TEXT = "pointer-coarse:min-h-11";
@@ -297,6 +298,8 @@ export const ReviewHeader = memo(function ReviewHeader({ review, guideTitle, che
           && <span className="inline-flex min-w-0 max-w-full items-center gap-1"><span className="sr-only">{head} into {base}</span><span aria-hidden className="contents"><BranchChip>{base}</BranchChip><Icon name="ArrowRight" className="size-3 shrink-0 rotate-180 text-subtle-foreground" /><BranchChip>{head}</BranchChip></span></span>,
         !!readLines && <span className="tabular-nums" title={`Without lockfiles and generated files. Reading time at about ${LINES_PER_HOUR} changed lines an hour.`}>{readLines.toLocaleString()} changed {readLines === 1 ? "line" : "lines"} · {readingTime(readLines)}</span>,
       ]} />
+      {/* A folder's review: what its diff is against, and a warning when that base is gone. */}
+      {review.kind === "ref" && review.feature && !review.feature.folderGone && <FolderBase />}
       {facts.length > 0 && <p className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-foreground/90">{facts}</p>}
       {(rounds.length > 0 || stack) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
