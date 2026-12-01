@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Opening isn't linking:** `bb review <PR|ref>` no longer makes the thread it ran in the review's main thread; bare `bb review` in a folder, Change thread and `bb review thread set` do. Reviews from before 1.18.0 keep that thread, linked once at start (`setBy: "bb review"`). `sourceThreadId` stays, as history.
+- **Opening isn't linking:** `bb review <PR|ref>` no longer makes the thread it ran in the review's main thread; bare `bb review` in a folder, Change thread and `bb review thread set` do. A review whose Sends went to that thread keeps it, linked once at start (`setBy: "bb review"`), unless the thread is deleted, archived, hidden or unreadable; one with no Send there isn't linked. `sourceThreadId` stays, as history.
 - **`bb review thread`:** shows a review's implementation thread (`--json`: `mainThreadId`, title, state, machine, folder, `setBy`, `implementers` with `until`, `openSends`, `waitsOnThreadId`); `set <thread-id|self>`; `new` with `--brief`, `--machine`, `--provider`, `--model`, `--effort`, `--fork`, `--with-open-comments`, which with a main thread already hands over to the new one, with the old thread and the comments out with it, kept unarchived; and `detach`. Errors name the next command. `bb review list --json` adds `mainThreadId`.
 - **Implementation agent:** a setting beside the Review agent for every thread the plugin starts to write code (fixers, fresh main threads, Fix in a new thread, `thread new`), else the project's defaults, never the Review agent's. Each start can override it.
 - **Review agent tools:** `set_main_thread`, `start_main_thread` (a brief, no comment needed) and `send_message` (free text), in turns the reviewer started, with its acting and Send switches on; someone else's PR asks first.

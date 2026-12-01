@@ -385,13 +385,13 @@ export interface MainThread {
    * one (lib/fixer.ts), never its branch, which BB says only later.
    */
   fixer?: { sha: string; at: number };
-  /** Who made it the main thread: bare `bb review` in its folder, the page's picker or Send, `bb review thread`, or the review agent. Absent before 1.18.0. */
+  /** Who made it the main thread: bare `bb review` in its folder, the page's picker or Send, `bb review thread`, or the review agent. Absent on records made before it was kept. */
   setBy?: "bb review" | "picker" | "cli" | "agent";
   /** What it was told to do when the plugin started it, if it was given a brief. */
   brief?: string;
   /** The agent it was started with, when one was chosen (Implementation agent, or the call's own); absent for the project's defaults. */
   execution?: { hostId?: string; providerId: string; model: string; reasoningLevel: string };
-  /** On `implementers`: when it stopped being the main thread. Absent on records from before 1.18.0. */
+  /** On `implementers`: when it stopped being the main thread. Absent on records made before it was kept. */
   until?: number;
 }
 

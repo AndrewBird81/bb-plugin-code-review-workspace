@@ -601,7 +601,7 @@ After you submit, the panel reads **Review submitted**: the verdict, where it po
 
 ### Send comments to the main thread
 
-A review's main thread is its implementation thread: the thread that writes the code, and gets the comments you send. Bare `bb review` in a thread's folder makes that thread (or the thread leading it there) the main thread. Opening a PR's or a ref's review with `bb review <PR|ref>` doesn't link the thread it ran in: link one with Change thread or `bb review thread set`, or start one ([The implementation thread](#the-implementation-thread)). A review from before 1.18.0 keeps the thread `bb review` ran in as its main thread. Nothing goes to GitHub.
+A review's main thread is its implementation thread: the thread that writes the code, and gets the comments you send. Bare `bb review` in a thread's folder makes that thread (or the thread leading it there) the main thread. Opening a PR's or a ref's review with `bb review <PR|ref>` doesn't link the thread it ran in: link one with Change thread or `bb review thread set`, or start one ([The implementation thread](#the-implementation-thread)). A review whose Sends went to the thread `bb review` ran in, when that made it the recipient, keeps that thread as its main thread; one with no Send there has none until you link one. Nothing goes to GitHub.
 
 The loop, for a thread's work in its folder:
 

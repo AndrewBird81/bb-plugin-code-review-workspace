@@ -1,6 +1,6 @@
 // A review's implementation thread (src/thread-command.ts): bb review thread shows, sets, starts and detaches it; the
 // review agent's set_main_thread, start_main_thread and send_message, only in a turn the reviewer started; reviews from
-// before 1.18.0 keep their thread; and what a thread the plugin starts to write code runs on.
+// whose Sends went to the thread bb review ran in keep it; and what a thread the plugin starts to write code runs on.
 import { expect, test, vi } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
@@ -22,7 +22,7 @@ const PATCH = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/
 const AT = { file: "src/a.ts", line: 2, side: "RIGHT" as const };
 const KEY = "ref-1";
 
-interface T { title: string; archivedAt?: number | null; environmentId?: string | null }
+interface T { title: string; archivedAt?: number | null; deletedAt?: number | null; visibility?: string; environmentId?: string | null }
 
 function setup(asking: Awaited<ReturnType<Classify>>["asking"] = "direct", threads: Record<string, T> = { coder: { title: "Coder" }, orch: { title: "Orchestrator" }, old: { title: "Old", archivedAt: 5 } }) {
   let n = 0;
@@ -149,19 +149,36 @@ test("someone else's PR asks first: the agent's tools warn, and force goes on", 
   expect((await s.store.getReview("pr-1"))!.mainThread?.threadId).toBe("coder");
 });
 
-test("reviews from before 1.18.0 keep the thread bb review ran in as their main thread, once, adopted by bb review", async () => {
+test("a review whose Sends went to the thread bb review ran in keeps it as its main thread, once, adopted by bb review; one that got no Send there isn't linked", async () => {
   const s = setup();
-  await review(s.store, { sourceThreadId: "coder", sourceThreadAt: 7 });
-  await s.store.saveReview({ targetKey: "ref-agent", kind: "ref", gitRef: "x", status: "ready", createdAt: 2, projectId: "p1" });
-  await s.store.setLifecycle("ref-agent", { sourceThreadId: "agent-9" });
+  await review(s.store, { sourceThreadId: "coder", sourceThreadAt: 7, sends: [{ n: 1, at: 8, threadId: "coder", ids: [] }] });
+  // 1.7.0's record of a Send counts too.
+  await s.store.saveReview({ targetKey: "ref-old", kind: "ref", gitRef: "o", status: "ready", createdAt: 2, projectId: "p1" });
+  await s.store.setLifecycle("ref-old", { sourceThreadId: "orch", sent: { at: 3, threadId: "orch", title: null, comments: [] } });
+  // Opened from a thread, as an orchestrator's bb review <PR> did, with nothing sent there: not linked.
+  await s.store.saveReview({ targetKey: "ref-opened", kind: "ref", gitRef: "p", status: "ready", createdAt: 3, projectId: "p1" });
+  await s.store.setLifecycle("ref-opened", { sourceThreadId: "orch" });
+  await s.store.saveReview({ targetKey: "ref-agent", kind: "ref", gitRef: "x", status: "ready", createdAt: 4, projectId: "p1" });
+  await s.store.setLifecycle("ref-agent", { sourceThreadId: "agent-9", sends: [{ n: 1, at: 1, threadId: "agent-9", ids: [] }] });
   await s.store.setAssistantThread("ref-agent", "agent-9");
-  expect(await adoptSourceThreads(s.bb, s.store)).toEqual([KEY]);
+  expect((await adoptSourceThreads(s.bb, s.store)).sort()).toEqual([KEY, "ref-old"]);
   expect((await s.store.getReview(KEY))!.mainThread).toEqual({ threadId: "coder", environmentId: null, origin: "adopted", since: 7, setBy: "bb review" });
+  expect((await s.store.getReview("ref-opened"))!.mainThread ?? null).toBeNull();
   expect((await s.store.getReview("ref-agent"))!.mainThread ?? null).toBeNull();
-  // Once: a review opened since, from a thread, isn't linked at the next start.
-  await s.store.saveReview({ targetKey: "ref-3", kind: "ref", gitRef: "y", status: "ready", createdAt: 3, projectId: "p1" });
-  await s.store.setLifecycle("ref-3", { sourceThreadId: "orch" });
+  // Once: a review sent to since isn't linked at the next start.
+  await s.store.setLifecycle("ref-opened", { sends: [{ n: 1, at: 9, threadId: "orch", ids: [] }] });
   expect(await adoptSourceThreads(s.bb, s.store)).toEqual([]);
+});
+
+test("adoption skips a source thread BB can't read, or that's deleted, archived or hidden", async () => {
+  const s = setup("direct", {
+    gone: { title: "Gone", deletedAt: 5 }, old: { title: "Old", archivedAt: 5 }, hid: { title: "Hidden", visibility: "hidden" }, live: { title: "Live" },
+  } as Record<string, T>);
+  for (const threadId of ["missing", "gone", "old", "hid", "live"]) {
+    await s.store.saveReview({ targetKey: `ref-${threadId}`, kind: "ref", gitRef: threadId, status: "ready", createdAt: 1, projectId: "p1" });
+    await s.store.setLifecycle(`ref-${threadId}`, { sourceThreadId: threadId, sends: [{ n: 1, at: 1, threadId, ids: [] }] });
+  }
+  expect(await adoptSourceThreads(s.bb, s.store)).toEqual(["ref-live"]);
 });
 
 test("a thread the plugin starts to write code runs on the Implementation agent, else the project's defaults, never the review agent's; a call's own choice beats both", async () => {

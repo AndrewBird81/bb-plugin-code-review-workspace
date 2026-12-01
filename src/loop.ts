@@ -70,8 +70,8 @@ const threadTitle = (thread: Pick<Thread, "title" | "titleFallback">) => thread.
 const error = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
 /**
- * The id of the thread a review's Sends go to: its main thread, only (opening a review isn't linking it; a review from
- * before 1.8.0 was given one at start, adoptSourceThreads). Never one of this plugin's own agents.
+ * The id of the thread a review's Sends go to: its main thread, only (opening a review isn't linking it; a review whose
+ * Sends went to the thread bb review ran in was given it at start, adoptSourceThreads). Never one of this plugin's own agents.
  */
 async function recipientOf(tx: AsyncStore, review: ReviewMeta): Promise<string | null> {
   const threadId = review.mainThread?.threadId;
@@ -770,23 +770,29 @@ export async function sendMessage(deps: Deps, targetKey: string, text: string, f
   return { ok: true, delivery: went.delivery, threadId, title };
 }
 
+/** Whether the thread `bb review` ran in got the review's comments: a Send went to it, or 1.7.0's record of one. */
+const sentTo = (review: ReviewMeta, threadId: string) => (review.sends ?? []).some((send) => send.threadId === threadId) || review.sent?.threadId === threadId;
+
 /**
- * Reviews from before 1.18.0 whose comments went to the thread `bb review` ran in keep it: once, each review with that
- * thread and no main thread gets it as its main thread, adopted by bb review. Returns the reviews it linked.
+ * Reviews whose comments went to the thread `bb review` ran in, when that made it their recipient, keep it: once, each
+ * review with no main thread whose source thread a Send went to gets it as its main thread, adopted by bb review. One
+ * that got no Send there isn't linked: its errors name `bb review thread set`. A thread BB can't read, or that's
+ * deleted, archived, hidden or one of this plugin's agents, isn't adopted. Returns the reviews it linked.
  */
 export async function adoptSourceThreads(bb: BbPluginApi, store: AsyncStore): Promise<string[]> {
   const DONE = "adopted-source-threads";
   if (await bb.storage.kv.get<boolean>(DONE)) return [];
-  const candidates = (await store.listReviews()).filter((review) => review.sourceThreadId && !review.mainThread && !review.mergedInto);
+  const candidates = (await store.listReviews()).filter((review) => review.sourceThreadId && !review.mainThread && !review.mergedInto && sentTo(review, review.sourceThreadId));
   const linked: string[] = [];
   for (const review of candidates) {
     const threadId = review.sourceThreadId!;
     const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+    if (!thread || thread.deletedAt || thread.archivedAt || thread.visibility === "hidden") continue;
     const done = await store.exclusive(async (tx) => {
       const now = await tx.getReview(review.targetKey);
-      if (!now || now.mainThread || now.sourceThreadId !== threadId || await assistantReview(tx, threadId) || await tx.generationOf(threadId)) return false;
+      if (!now || now.mainThread || now.sourceThreadId !== threadId || !sentTo(now, threadId) || await assistantReview(tx, threadId) || await tx.generationOf(threadId)) return false;
       const at = now.sourceThreadAt ?? Date.now();
-      await tx.setLifecycle(review.targetKey, { mainThread: { threadId, environmentId: thread?.environmentId ?? null, origin: "adopted", since: at, setBy: "bb review" } });
+      await tx.setLifecycle(review.targetKey, { mainThread: { threadId, environmentId: thread.environmentId ?? null, origin: "adopted", since: at, setBy: "bb review" } });
       return true;
     });
     if (done) linked.push(review.targetKey);
