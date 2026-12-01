@@ -434,6 +434,8 @@ function servePlugin(bb: BbPluginApi, { configured, store, interrupted }: Awaite
       // On SQLite, the instance a reload replaces shares data.db, and may write after this one read configure's view,
       // which reads a guide again only when a call can change it: it's all read again once, after the first pass's first turn.
       if (sharedWithReplaced) configured.readAllAfterNextTurn();
+      // Reviews from before 1.18.0 keep the thread bb review ran in as their main thread, once.
+      await updates.run(async () => { for (const key of await loop.adoptSourceThreads(bb, store)) changed(key); }, false).catch((error) => bb.log.warn(`Could not keep earlier reviews' threads as their main threads: ${String(error)}`));
       // What happened to the main threads while the plugin was down: BB doesn't tell its events again.
       await updates.run(() => reports.reconcile(), false).catch((error) => bb.log.warn(`Could not read the main threads again: ${String(error)}`));
       // Passes a reload interrupted end failed, telling their subscribers.
