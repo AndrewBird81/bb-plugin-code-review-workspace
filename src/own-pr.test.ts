@@ -508,3 +508,16 @@ test("an existing PR's review opened from another project moves to its repo's pr
   expect(p.calls("threads.spawn")[0]).toMatchObject({ projectId: "p_web" });
   expect((await p.store.getReview("pr-1"))?.projectId).toBe("p_web");
 });
+
+test("a fixer BB can't start for a missing commit, in the words BB's managed worktree and git use, says how to fetch the head", async () => {
+  for (const words of [
+    `HTTP 500: git worktree add --no-track -B bb/fixes-for-web-12 /Users/me/.bb/worktrees/x ${SHA} failed: fatal: invalid reference: ${SHA}`,
+    `HTTP 500: fatal: Needed a single revision`,
+    `HTTP 404: commit ${SHA} not found`,
+  ]) {
+    const p = await ownPr();
+    p.harness.sdk.stub("threads.spawn", async () => { throw new Error(words); });
+    const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+    expect(failed.error, words).toContain("run `git fetch origin pull/12/head` in `~/src/web` on MaxBook");
+  }
+});

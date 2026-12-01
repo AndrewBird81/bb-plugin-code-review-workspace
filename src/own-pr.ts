@@ -113,8 +113,12 @@ async function noMachine(bb: BbPluginApi): Promise<string> {
   return `No machine is known for a thread on this PR: no thread worked on it, it has no folder, and no BB project for its repo has a checkout. Add the repo's checkout to its project in BB${online.length ? ` on one of ${online.join(", ")}` : ", on a machine that's online"}, then send again.`;
 }
 
-/** Whether BB's words say a commit or ref is missing, as a head commit not fetched yet makes it. */
-const missingRef = (failure: unknown) => /not a valid object|unknown revision|bad revision|invalid reference|not a commit|couldn.t find remote ref|did not match any|no such ref|bad object/i.test(error(failure));
+/**
+ * Whether BB's words say a commit or ref is missing, as a head commit not fetched yet makes it. BB's managed worktree
+ * runs `git worktree add --no-track -B <branch> <path> <sha>` and fails with git's words after it: for a commit the
+ * repo hasn't, `fatal: invalid reference: <sha>`.
+ */
+const missingRef = (failure: unknown) => /not a valid object|unknown revision|bad revision|invalid reference|not a commit|couldn.t find remote ref|did not match any|no such ref|bad object|needed a single revision|not found/i.test(error(failure));
 
 /**
  * Why a fixer couldn't start: BB's words, and, when they say a commit is missing, the head commit not on that machine
