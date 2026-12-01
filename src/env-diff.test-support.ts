@@ -53,6 +53,8 @@ export interface Folder {
   refs?: Record<string, { ahead: number; behind?: number }>;
   /** Refs the folder hasn't any more, as a branch deleted: bb answers with no merge base (`baseRef` null), as it does. */
   gone?: string[];
+  /** The folder's head commit, as bb's status gives it. */
+  head?: string;
 }
 
 /**
@@ -89,6 +91,7 @@ export function folderHost(folder: Folder, sdk: Record<string, unknown> = {}) {
     })),
     ...folder.refs ? {
       workspaceStatus: (input: any) => {
+        if (!input.mergeBaseBranch) return { outcome: "available", workspace: { checkout: { headSha: folder.head ?? null }, mergeBase: null } };
         const ref = folder.refs![input.mergeBaseBranch];
         if (folder.gone?.includes(input.mergeBaseBranch)) return { outcome: "available", workspace: { mergeBase: { aheadCount: 0, behindCount: 0, baseRef: null, commits: [] } } };
         return { outcome: "available", workspace: { mergeBase: ref ? { aheadCount: ref.ahead, behindCount: ref.behind ?? 0, baseRef: BASE_SHA, commits: [] } : null } };

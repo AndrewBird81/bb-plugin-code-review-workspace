@@ -98,7 +98,7 @@ const statusOutput = z.object({ outcome: z.string(), workspace: z.object({
   mergeBase: z.object({ behindCount: z.number().optional(), commits: z.array(z.object({ sha: z.string() })).optional() }).nullable().optional(),
 }).optional() });
 const branchesOutput = z.object({ selectedBranch: z.object({ name: z.string(), kind: z.string() }).nullable() });
-const branchListOutput = z.object({ branches: z.array(z.string()) });
+const branchListOutput = z.object({ branches: z.array(z.string()), branchesTruncated: z.boolean().optional() });
 const aheadOutput = z.object({ outcome: z.string(), workspace: z.object({ mergeBase: z.object({ aheadCount: z.number(), behindCount: z.number().optional(), baseRef: z.string().nullable().optional() }).nullable().optional() }).optional() });
 
 /** Whether the folder has commit `sha`: nothing in it is missing from the folder's head. False when bb can't say. */
@@ -137,40 +137,67 @@ export async function folderHasBranch(bb: BbPluginApi, environmentId: string, br
 const AT_HEAD_LIMIT = 100;
 const AT_HEAD_BATCH = 10;
 
+/** The branch at a detached HEAD: null for none; `truncated`, bb listed only some branches, so one may have been missed. */
+export interface AtHead { branch: string | null; truncated: boolean }
 /**
- * The branch at a detached HEAD, as `git branch --points-at HEAD` names it: in colocated jj, the bookmark at `@-`. One
- * that isn't the folder's default branch first; null for none, or when bb can't say.
+ * Each folder's branch at HEAD, by its environment and head commit, so a new commit at HEAD reads it again: one found
+ * is checked again with one read, as a bookmark can move off HEAD; none found is kept for a minute, as one can be made.
  */
-export async function branchAtHead(bb: BbPluginApi, env: Pick<Environment, "id" | "defaultBranch">): Promise<string | null> {
-  const listed = await callGit(bb, "branches", { environmentId: env.id, limit: AT_HEAD_LIMIT }, branchListOutput).catch(() => null);
-  const names = [...listed?.branches ?? []].sort((a, b) => Number(a === env.defaultBranch) - Number(b === env.defaultBranch));
-  for (let i = 0; i < names.length; i += AT_HEAD_BATCH) {
-    const batch = names.slice(i, i + AT_HEAD_BATCH);
-    const read = await Promise.all(batch.map((name) => commitsSince(bb, env.id, name)));
-    const at = batch.find((_, n) => read[n]?.ahead === 0 && read[n]?.behind === 0);
-    if (at) return at;
+const atHeads = new Map<string, AtHead & { at: number }>();
+const NO_BRANCH_MS = 60_000;
+const AT_HEADS_KEPT = 200;
+
+/**
+ * The branch at a detached HEAD, as `git branch --points-at HEAD` names it: in colocated jj, the bookmark at `@-`.
+ * `prefer`, as the review's own, is tried first; then the rest, one that isn't the default branch first, stopping at
+ * the first. Kept per folder and head commit. Null for none, or when bb can't say.
+ */
+export async function branchAtHead(bb: BbPluginApi, env: Pick<Environment, "id" | "defaultBranch">, prefer?: string | null): Promise<AtHead> {
+  const at = (since: { ahead: number; behind: number } | null) => since?.ahead === 0 && since.behind === 0;
+  if (prefer && prefer !== DETACHED && at(await commitsSince(bb, env.id, prefer))) return { branch: prefer, truncated: false };
+  const head = await folderHead(bb, env.id);
+  const key = head ? `${env.id}:${head}` : null;
+  const kept = key ? atHeads.get(key) : undefined;
+  if (kept?.branch ? at(await commitsSince(bb, env.id, kept.branch)) : kept && Date.now() - kept.at < NO_BRANCH_MS) return { branch: kept!.branch, truncated: kept!.truncated };
+  const found = await (async (): Promise<AtHead> => {
+    const listed = await callGit(bb, "branches", { environmentId: env.id, limit: AT_HEAD_LIMIT }, branchListOutput).catch(() => null);
+    const names = [...listed?.branches ?? []].filter((name) => name !== prefer).sort((a, b) => Number(a === env.defaultBranch) - Number(b === env.defaultBranch));
+    for (let i = 0; i < names.length; i += AT_HEAD_BATCH) {
+      const batch = names.slice(i, i + AT_HEAD_BATCH);
+      const read = await Promise.all(batch.map((name) => commitsSince(bb, env.id, name)));
+      const match = batch.find((_, n) => at(read[n]!));
+      if (match) return { branch: match, truncated: false };
+    }
+    return { branch: null, truncated: !!listed?.branchesTruncated };
+  })();
+  if (key) {
+    atHeads.delete(key);
+    atHeads.set(key, { ...found, at: Date.now() });
+    if (atHeads.size > AT_HEADS_KEPT) atHeads.delete(atHeads.keys().next().value!);
   }
-  return null;
+  return found;
 }
 
 type Run = typeof runGh;
 /** An open PR of a repo, as `gh pr list` gives it. */
 interface OpenPr { number: number; url: string; headRefName: string; baseRefName: string; isCrossRepository?: boolean }
-/** How long a repo's open PRs, and the stacked parents read from them, are reused. */
+/** How long a repo's open PRs are reused; a failed read, so gh isn't run on every read, for a minute. */
 const OPEN_PRS_MS = 3 * 60_000;
+const FAILED_MS = 60_000;
 /** Open PRs read per repo: the newest. */
 const OPEN_PRS_LIMIT = 50;
-const openPrsCache = new WeakMap<Run, Map<string, { at: number; value: Promise<unknown> }>>();
+const openPrsCache = new WeakMap<Run, Map<string, { at: number; ms: number; value: Promise<OpenPr[] | null> }>>();
 
-/** `read` once per `key` for a few minutes, by gh runner; a null answer is asked for again next time. */
-function cached<T>(gh: Run, key: string, read: () => Promise<T | null>): Promise<T | null> {
+/** `read` once per `key` for a few minutes, by gh runner; a null answer, a failure, for a minute. */
+function cached(gh: Run, key: string, read: () => Promise<OpenPr[] | null>): Promise<OpenPr[] | null> {
   let entries = openPrsCache.get(gh);
   if (!entries) openPrsCache.set(gh, entries = new Map());
   const hit = entries.get(key);
-  if (hit && Date.now() - hit.at < OPEN_PRS_MS) return hit.value as Promise<T | null>;
-  const value = read().catch(() => null).then((answer) => { if (answer === null) entries!.delete(key); return answer; });
-  entries.set(key, { at: Date.now(), value });
-  return value;
+  if (hit && Date.now() - hit.at < hit.ms) return hit.value;
+  const entry = { at: Date.now(), ms: OPEN_PRS_MS, value: Promise.resolve<OpenPr[] | null>(null) };
+  entry.value = read().catch(() => null).then((answer) => { if (answer === null) entry.ms = FAILED_MS; return answer; });
+  entries.set(key, entry);
+  return entry.value;
 }
 
 /** The repo's open PRs, from its own branches, not forks; null when gh can't say. */
@@ -226,23 +253,36 @@ export type BaseCandidate = { ref: string; ahead: number; behind: number };
 /** Where a folder's base came from: its branch's PR, the base you chose, or the automatic one. */
 export type BaseFrom = "pr" | "chosen" | "automatic";
 
+/** The stacked parents counted, by folder, head commit and the PR list read: a new head or list counts again. */
+const stackCounts = new Map<string, Promise<BaseCandidate[]>>();
+const STACK_COUNTS_KEPT = 200;
+
 /**
  * The heads of the repo's open PRs that the folder's head is built on, on origin, with commitsSince's counts: a stacked
- * branch's parent. Not one with no commits of the folder's since (its own branch under another name), nor `own`.
- * Reused for a few minutes; none without gh or a repo.
+ * branch's parent. Not one with no commits of the folder's since, nor `own`, any copy of the folder's own branch. The
+ * PR list is reused for a few minutes; the counts, while the folder's head and that list stay. None without gh or a repo.
  */
-function stackedParents(bb: BbPluginApi, envId: string, repo: string | null | undefined, gh: Run | undefined, own: ReadonlySet<string>): Promise<BaseCandidate[]> {
-  if (!repo || !gh) return Promise.resolve([]);
-  return cached(gh, `stack:${envId}:${repo.toLowerCase()}:${[...own].sort().join(" ")}`, async () => {
-    const prs = await openPrs(gh, repo);
-    if (!prs) return null;
-    const refs = [...new Set(prs.map((pr) => `origin/${pr.headRefName}`))].filter((ref) => !own.has(ref));
+async function stackedParents(bb: BbPluginApi, envId: string, repo: string | null | undefined, gh: Run | undefined, own: ReadonlySet<string>): Promise<BaseCandidate[]> {
+  if (!repo || !gh) return [];
+  const [prs, head] = await Promise.all([openPrs(gh, repo), folderHead(bb, envId)]);
+  if (!prs?.length) return [];
+  const refs = [...new Set(prs.map((pr) => `origin/${pr.headRefName}`))].filter((ref) => !own.has(ref));
+  const count = async () => {
     const read = await Promise.all(refs.map(async (ref) => {
       const since = await commitsSince(bb, envId, ref);
       return since && since.behind === 0 && since.ahead > 0 ? { ref, ...since } : null;
     }));
     return read.filter((candidate): candidate is BaseCandidate => !!candidate);
-  }).then((found) => found ?? []);
+  };
+  // Without the head, it can't be told whether the counts still hold: counted again.
+  if (!head) return count();
+  const key = JSON.stringify([envId, head, refs]);
+  let counted = stackCounts.get(key);
+  if (!counted) {
+    stackCounts.set(key, counted = count());
+    if (stackCounts.size > STACK_COUNTS_KEPT) stackCounts.delete(stackCounts.keys().next().value!);
+  }
+  return counted;
 }
 
 /**
@@ -294,7 +334,8 @@ export async function featureBase(bb: BbPluginApi, env: Environment, repo: strin
   // A commit asked for, as a PR's head for Not pushed yet, is read as it is: never swapped for another base.
   const keep = async (kept: string, from: BaseFrom): Promise<FoundBase | null> => isSha(kept) || await there(kept) ? { base: kept, named: kept, from } : atLast(kept, from);
   if (repo) {
-    const pr = options.detached ? await headPr(gh, repo, options.detached.branch) ?? "absent" : await branchPr(bb, env.id);
+    // gh not answering is no PR known, as PR Status's is: the stored base stays.
+    const pr = options.detached ? await headPr(gh, repo, options.detached.branch) : await branchPr(bb, env.id);
     if (pr && pr !== "absent") return { base: pr.baseRefName, named: pr.baseRefName, from: "pr", pr };
     if (!pr) {
       const kept = chosen ?? stored;
@@ -335,7 +376,15 @@ type Opened = FoundBase & { env: Environment; offline: () => FolderUnread };
  * A folder to read: `baseRef` the last read's base and `mergeBaseRef` where the branch left it, `chosenBase` one it
  * must be against unless the branch has a PR; `detached`, a folder read at its detached HEAD, keyed by `branch`.
  */
-type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo" | "detached"> & { baseRef?: string; mergeBaseRef?: string; chosenBase?: string; branch?: string; workBranch?: string };
+type FolderToRead = Pick<FeatureReview, "environmentId" | "machine" | "repo" | "detached"> & { baseRef?: string; mergeBaseRef?: string; chosenBase?: string; branch?: string; workBranch?: string; remoteBranch?: string; pushedAs?: string };
+
+/**
+ * The copies of a folder's own branch that are never its base: its name, a fresh thread's worktree's own, and its
+ * names on GitHub, so its copy on origin isn't taken for a stacked parent. (Its upstream isn't read: bb's Git plugin
+ * takes no `@{upstream}`.)
+ */
+export const ownBranches = (feature: Pick<FolderToRead, "branch" | "workBranch" | "remoteBranch" | "pushedAs">) =>
+  [feature.branch, feature.workBranch, feature.remoteBranch, feature.pushedAs].filter((ref): ref is string => !!ref && ref !== DETACHED);
 
 /**
  * The folder, ready to read: ready on a connected machine, on the review's `branch` when one's given, and its base;
@@ -356,15 +405,21 @@ async function openFolder(bb: BbPluginApi, feature: FolderToRead, gh?: Run): Pro
   const offline = (): FolderUnread => ({ outcome: "offline", message: `${machine?.name ?? feature.machine} is offline. Wake it to see the folder’s latest changes.` });
   if (machine && !machine.connected) return offline();
   // Another branch's changes aren't this review's; a fresh thread's worktree is on a branch of its own, made from it.
-  // A detached folder's review reads it while it's detached, whatever HEAD is, as jj moves it at each change.
-  const detached = !!feature.detached && env.branchName === null;
+  // On a detached HEAD, as jj's always is, the review reads the folder while the branch at HEAD is its own, or, as jj
+  // moves HEAD with each change, while none is and it's a detached folder's review; another branch's isn't its.
   const branch = feature.workBranch ?? feature.branch;
+  let detached = false;
+  let on = env.branchName;
+  if (env.branchName === null && branch !== undefined && !feature.workBranch) {
+    on = (await branchAtHead(bb, env, branch)).branch;
+    detached = on === branch || on === null && (!!feature.detached || branch === DETACHED);
+  }
   if (branch !== undefined && !detached && env.branchName !== branch) {
-    return { outcome: "paused", branch: env.branchName, message: `The folder is on ${env.branchName ?? "no branch"}, not ${branch === DETACHED ? "its detached HEAD" : branch}.` };
+    return { outcome: "paused", branch: on, message: `The folder is on ${on ?? "no branch"}, not ${branch === DETACHED ? "its detached HEAD" : branch}.` };
   }
   // A fresh thread's worktree was made from the review's branch, which is never its base.
   const found = await featureBase(bb, env, feature.repo, {
-    stored: feature.baseRef, chosen: feature.chosenBase, lastSha: feature.mergeBaseRef, gh, exclude: [feature.branch, feature.workBranch],
+    stored: feature.baseRef, chosen: feature.chosenBase, lastSha: feature.mergeBaseRef, gh, exclude: ownBranches(feature),
     ...detached ? { detached: { branch: feature.branch && feature.branch !== DETACHED ? feature.branch : null } } : {},
   });
   if ("message" in found) return { outcome: "unavailable", message: found.message };

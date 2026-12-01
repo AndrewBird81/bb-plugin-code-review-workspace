@@ -1838,3 +1838,44 @@ test("a detached folder, as a jj checkout is, is reviewed: keyed by the branch a
   expect((await run(t, "main")).exitCode).toBe(0);
   expect((await t.store.getReview(featureKey("env1", "@detached")))?.feature).toMatchObject({ branch: "@detached", detached: true });
 });
+
+test("a detached folder that moves to another bookmark starts that bookmark's review, not the first one's", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, head: "a1".repeat(20), refs: { main: { ahead: 2 }, "feat/a": { ahead: 0 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/a", "feat/b"], selectedBranch: null }) };
+  await run(s, "main");
+  await settled(s);
+  const a = featureKey("env1", "feat/a");
+  expect((await s.store.getReview(a))?.feature).toMatchObject({ branch: "feat/a", detached: true });
+  // jj new main; jj bookmark create feat/b: feat/b at HEAD, feat/a not.
+  Object.assign(s.folder, { head: "b1".repeat(20), refs: { main: { ahead: 1 }, "feat/a": { ahead: 1, behind: 1 }, "feat/b": { ahead: 0 } } });
+  // feat/a's review waits: the folder isn't on its work.
+  expect(await checkFeature(s.deps, a)).toMatchObject({ state: "paused", branch: "feat/b" });
+  const b = featureKey("env1", "feat/b");
+  expect((await run(s, "main")).stdout).toContain(`Started a review of ~/src/api on MaxBook`);
+  expect((await s.store.getReview(b))?.feature).toMatchObject({ branch: "feat/b", detached: true });
+  expect((await s.store.getReview(a))?.gitRef).toBe("feat/a");
+});
+
+test("a branch's review whose folder then detaches at its commit, as jj colocated does, is the same review, read, not paused", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], head: "e1".repeat(20), refs: { main: { ahead: 2 }, "feat/qa": { ahead: 0 } } });
+  await run(s, "main");
+  await settled(s);
+  s.folder.env = { ...s.folder.env, branchName: null };
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/qa"], selectedBranch: null }) };
+  expect((await run(s, "main")).stdout).toContain(`(${key}), as it was`);
+  expect((await s.store.getReview(key))?.feature).toMatchObject({ branch: "feat/qa", detached: true });
+  expect((await checkFeature(s.deps, key)).state).not.toBe("paused");
+  // jj moves HEAD off the bookmark: still that review, never a second.
+  Object.assign(s.folder, { head: "e2".repeat(20), refs: { main: { ahead: 3 }, "feat/qa": { ahead: 1 } } });
+  expect((await checkFeature(s.deps, key)).state).not.toBe("paused");
+  expect((await run(s, "main")).stdout).toContain(`(${key}), as it was`);
+  expect((await s.store.listReviews()).map((r) => r.targetKey)).toEqual([key]);
+});
+
+test("a detached folder whose branch at HEAD may be past the branches BB listed says so, keyed by the folder", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main"], branchesTruncated: true, selectedBranch: null }) };
+  const started = await run(s, "main");
+  expect(started.stdout).toContain("BB listed only some of its branches, so a branch at HEAD may have been missed");
+  expect(await s.store.getReview(featureKey("env1", "@detached"))).toBeTruthy();
+});
