@@ -1,6 +1,6 @@
 ---
 name: code-review-workspace
-description: Start a review of a GitHub PR or a local git diff in Code Review Workspace with `bb review`, list reviews, leave local draft comments and a summary for the reviewer, relay the reviewer's asks to a review's agent, and line approvals up for the reviewer's click. Never posts to GitHub itself.
+description: Start a review of a GitHub PR or a local git diff in Code Review Workspace with `bb review`, list reviews, pin or unpin them in BB's thread list (`bb review pin`, as `bb thread pin` for threads), leave local draft comments and a summary for the reviewer, relay the reviewer's asks to a review's agent, and line approvals up for the reviewer's click. Never posts to GitHub itself.
 ---
 
 # Code Review Workspace from a thread
@@ -143,7 +143,25 @@ bb review list [--json]
 Every review in this BB, Needs review first, with its key, title, whose turn it is, and whether
 its guide is ready. A review the reviewer renamed adds `named "…"`, the name they may call it by.
 `--json` prints the same as JSON, the name as `name`, the review agent's thread as
-`agentThreadId` (null while the review has none), and its main thread as `mainThreadId` (null for none).
+`agentThreadId` (null while the review has none), its main thread as `mainThreadId` (null for none), and
+`pinnedAt` (null when it isn't pinned). A pinned review's line ends `· pinned`.
+
+## Pin reviews
+
+```sh
+bb review pin <review> [--json]
+bb review unpin <review> [--json]
+```
+
+- Reviews pin like threads: `bb review pin` puts a review in BB's thread list, in Pinned after the pinned threads, as
+  `bb thread pin` does a thread, and `bb review unpin` takes it out. `bb thread pin` doesn't take a review: a review
+  isn't a thread, and its review agent's thread is hidden.
+- One review a call, by its key, id, or PR link or `owner/repo#n`. To open PRs and pin them, run `bb review <pr-url>`
+  for each, then `bb review pin <pr-url>`.
+- Pinning one already pinned keeps its place. A review in Archive can't be pinned: one the reviewer archived comes back
+  with `bb review <review>`; a merged or closed PR's stays out.
+- `--json` prints `{ok, review, id, pinnedAt, alreadyPinned}` (`alreadyUnpinned` for unpin), or
+  `{ok: false, error: {code, message}}`.
 
 ## Draft comments
 

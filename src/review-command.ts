@@ -19,6 +19,7 @@ import type { AsyncStore } from "./store-queue";
 import { defaultName, NAME_LIMIT } from "../lib/review-name";
 import { identityIn, placeFacts, repoProject, type PlaceFacts } from "./review-places";
 import { runFeatureCommand } from "./feature-review";
+import { SUBCOMMANDS } from "./server-modules";
 
 interface Deps {
   bb: BbPluginApi;
@@ -33,6 +34,12 @@ const usage = (list: boolean) => [
   "       bb review comment <list | add | edit | delete> …   (see bb review comment --help)",
   "       bb review summary <review> [--body <text>] …        (see bb review summary --help)",
   ...list ? ["       bb review list [--json]                             (see bb review list --help)"] : [],
+  "       bb review pin|unpin <review> [--json]               (see bb review pin --help)",
+  "       bb review thread <review> [set | new | detach] …    (see bb review thread --help)",
+  "       bb review update <review> [--notify]                (see bb review update --help)",
+  "       bb review result <review> [<pass-id>] [--json]      (see bb review result --help)",
+  "       bb review report <id> done|declined …               (see bb review report --help)",
+  "       bb review ready [<review>]                          (see bb review ready --help)",
   "       bb review ask <review> <text>                       (see bb review ask --help)",
   "       bb review round <start | result> …                  (see bb review round --help)",
   "       bb review approve <review…> [--body <text>]         (see bb review approve --help)",
@@ -40,7 +47,7 @@ const usage = (list: boolean) => [
   "",
   "  With no PR or ref, it reviews this thread's folder: its committed, uncommitted and new files on its branch, on any",
   "  machine. One review per folder and branch, addressed to the thread that started it; run again, it opens as it is.",
-  "  A git ref named comment, summary, list, ask, round, approve or storage is given as refs/heads/<name>.",
+  `  A git ref named ${SUBCOMMANDS.filter(({ name }) => name !== "review").map(({ name }) => name).join(", ").replace(/, ([^,]+)$/, " or $1")} is given as refs/heads/<name>.`,
   "  A review's id, as api:feat-x or web#12, or its key, opens that review as it is.",
   "  --base     with a ref, reviews it as git diff <base>...<ref>. With no PR or ref, the base this folder's review keeps:",
   "             saved with the review, and read again now; '' goes back to the automatic base, what the branch left last.",

@@ -83,6 +83,8 @@ export const SUBCOMMANDS: PluginCliCommandInfo[] = [
   { name: "comment", summary: "List, add, edit, or delete a review's local draft comments; never posts to GitHub", usage: "bb review comment <list | add | edit | delete> <review> [<file>:<line>] [--side LEFT|RIGHT] [--code <text>] [--body <text>] [--severity <severity>] [--evidence <text>] [--pre-existing] [--json]" },
   { name: "summary", summary: "Show or write a review's local review summary and suggested verdict; never posts to GitHub", usage: "bb review summary <review> [--json] | [--body <text> [--suggest APPROVE|COMMENT|REQUEST_CHANGES]]" },
   { name: "list", summary: "List your reviews, in Needs review's order, with whose turn it is", usage: "bb review list [--json]" },
+  { name: "pin", summary: "Pin a review in BB's thread list, after your pinned threads, as bb thread pin does a thread", usage: "bb review pin <review> [--json]" },
+  { name: "unpin", summary: "Unpin a review from BB's thread list, as bb thread unpin does a thread", usage: "bb review unpin <review> [--json]" },
   { name: "ask", summary: "Send a message to a review's agent, relayed from this thread, starting the agent if needed", usage: "bb review ask <review> <text>" },
   { name: "approve", summary: "Line PRs' approvals up in Needs review for the reviewer's click; never posts", usage: "bb review approve <review…> [--body <text>]" },
   { name: "report", summary: "Say what you did with a comment the reviewer sent you, done or declined, or which commit Push pushes", usage: "bb review report <id> done|declined [--note <text>] [--commit <sha>] | --commit <sha>" },

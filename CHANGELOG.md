@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.18.1 — 2026-12-01
+
+- **`bb review pin` and `bb review unpin`:** pin a review in BB's thread list, or unpin it, from a thread, as `bb thread pin` and `unpin` do for a thread: one review a call, `--json` with `{ok, review, id, pinnedAt, alreadyPinned}`, a review in Archive refused, and one already pinned keeping its place. Agents found no way to pin a review; the skill and `bb review --help` now say how.
+- **`bb review list`** ends a pinned review's line with `· pinned`, and its `--json` adds `pinnedAt`.
+- **`bb review --help`** now lists `thread`, `update`, `result`, `report` and `ready` too, and every subcommand name a git ref can't use.
+- No migration. Still **BB 0.48+** (plugin SDK **0.6.79+**) with Node 24+.
+
 ## 1.18.0 — 2026-12-01
 
 A review and its implementation thread: link, start, hand over and jump between them, from the review, the thread, the CLI and the review agent. Still **BB 0.48+** (plugin SDK **0.6.79+**) with Node 24+. No schema migration: on its first start, a review whose Sends went to the thread that opened it gets that thread as its main thread, once. Rolling back to 1.17.0 keeps reviews and drafts; 1.17.0 ignores the new main-thread fields.

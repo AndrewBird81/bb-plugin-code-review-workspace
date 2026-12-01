@@ -54,6 +54,38 @@ test("pinning records when, unpinning clears it, and both tell open pages", asyn
   expect(await harness.behavior.callRpc("pinReview", { targetKey: "missing", pinned: true })).toMatchObject({ ok: false });
 });
 
+test("bb review pin and unpin act as bb thread pin and unpin: one review, its pin kept when pinned again, in Archive refused", async () => {
+  const { harness, store } = await setup();
+  const cli = (...argv: string[]) => harness.behavior.runCli(argv, { projectId: "p1" });
+  expect(await cli("pin", "pr-1")).toEqual({ exitCode: 0, stdout: "Review web#1 (pr-1) pinned.", stderr: "" });
+  const pinnedAt = (await store.getReview("pr-1"))?.pinnedAt;
+  expect(pinnedAt).toEqual(expect.any(Number));
+  expect(harness.inspection.realtimeSignals.map((s) => s.channel)).toEqual(expect.arrayContaining(["reviews", "review:pr-1"]));
+  // Pinned again, it keeps its place in Pinned.
+  expect(JSON.parse((await cli("pin", "pr-1", "--json")).stdout)).toEqual({ ok: true, review: "pr-1", id: "web#1", pinnedAt, alreadyPinned: true });
+  // bb review list says so.
+  expect((await cli("list")).stdout.split("\n").find((line) => line.includes(" pr-1 "))).toMatch(/ · pinned$/);
+  expect(JSON.parse((await cli("list", "--json")).stdout).reviews.map((row: any) => [row.key, row.pinnedAt])).toEqual(expect.arrayContaining([["pr-1", pinnedAt], ["pr-2", null]]));
+  expect(await cli("unpin", "pr-1")).toMatchObject({ exitCode: 0, stdout: "Review web#1 (pr-1) unpinned." });
+  expect((await store.getReview("pr-1"))?.pinnedAt).toBeNull();
+  expect(JSON.parse((await cli("unpin", "pr-1", "--json")).stdout)).toMatchObject({ ok: true, pinnedAt: null, alreadyUnpinned: true });
+  // A review you archived comes back first; a closed PR can't be pinned at all.
+  await store.setLifecycle("pr-1", { userArchivedAt: 5 });
+  expect(await cli("pin", "pr-1")).toMatchObject({ exitCode: 1, stderr: "Review web#1 (pr-1) is archived. Bring it back with `bb review pr-1`, then pin it." });
+  await store.setLifecycle("pr-2", { prState: "CLOSED" });
+  expect(JSON.parse((await cli("pin", "pr-2", "--json")).stdout)).toEqual({ ok: false, error: { code: "archived", message: "Review web#1 (pr-2) is in Archive (Closed), so it can't be pinned." } });
+  expect((await store.getReview("pr-2"))?.pinnedAt).toBeUndefined();
+  // One review, as bb thread pin takes one thread; errors as bb's own --json gives them.
+  expect(await cli("pin")).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("usage: bb review pin <review> [--json]") });
+  expect(JSON.parse((await cli("pin", "pr-1", "pr-2", "--json")).stdout)).toMatchObject({ ok: false, error: { code: "usage" } });
+  expect(JSON.parse((await cli("pin", "nope", "--json")).stdout)).toMatchObject({ ok: false, error: { code: "not_found", message: expect.stringContaining("bb review list") } });
+  expect((await cli("pin", "--help")).stdout).toContain("as bb thread pin does a thread");
+  // bb review's own help lists them.
+  expect((await cli("--help")).stdout).toContain("bb review pin|unpin <review> [--json]");
+  // A review's own agent doesn't.
+  expect(await harness.behavior.runCli(["pin", "pr-2"], { threadId: "assistant-pr-1", projectId: "p1" })).toMatchObject({ exitCode: 2, stderr: "A review's own agent can't pin or unpin reviews." });
+});
+
 test("moving a review into a section unpins it and tells open pages; null puts it back where it goes by itself", async () => {
   const { harness, store } = await setup();
   await store.setLifecycle("pr-1", { pinnedAt: 5 });

@@ -236,6 +236,16 @@ test("the plugin registers the same RPC methods, tools, CLI subcommands, listene
           "usage": "bb review list [--json]",
         },
         {
+          "name": "pin",
+          "summary": "Pin a review in BB's thread list, after your pinned threads, as bb thread pin does a thread",
+          "usage": "bb review pin <review> [--json]",
+        },
+        {
+          "name": "unpin",
+          "summary": "Unpin a review from BB's thread list, as bb thread unpin does a thread",
+          "usage": "bb review unpin <review> [--json]",
+        },
+        {
           "name": "ask",
           "summary": "Send a message to a review's agent, relayed from this thread, starting the agent if needed",
           "usage": "bb review ask <review> <text>",
