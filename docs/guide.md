@@ -130,7 +130,7 @@ A local ref's checkout must exist on the BB server; for a folder on another mach
 
 ### Draft comments and the summary from other threads
 
-For an agent-driven loop, on a PR's review or a folder's, run `bb review update <review> --notify`. It starts a review pass on the review's current diff (its folder, else the PR's head): the guide is updated if the diff moved, fresh focuses run, and a fresh hidden merge thread, given earlier passes' findings, the implementer's reports and the reviewer's replies, but no transcripts, records one result. It returns the pass's id, head and diff hash at once; with `--notify` the thread gets a receipt when the pass ends. Read it with `bb review result <review> [<pass-id>] [--json]`: findings are what the merge kept from the focuses, its own, and open draft comments. Only `complete` with no findings at the review's current head is clean; `stopped` means the reviewer stopped it; `stale` means the PR or folder moved since. One pass runs per review; starting one on the same diff returns the pending one. Passes leave the draft, Send and `bb review ready` alone, and post nothing. `bb review round start` and `round result` are deprecated aliases.
+For an agent-driven loop, on a PR's review or a folder's, run `bb review update <review> --notify`. It starts a review pass on the review's current diff (its folder, else the PR's head): the guide is updated if the diff moved, fresh focuses run, and a fresh hidden merge thread, given earlier passes' findings, the implementer's reports and the reviewer's replies, but no transcripts, records one result. It returns the pass's id, head and diff hash at once; with `--notify` the thread gets a receipt when the pass ends. Read it with `bb review result <review> [<pass-id>] [--json]`: findings are what the merge kept from the focuses, its own, and open draft comments. Report on a finding by its id, `bb review report <passId>:<n> done|declined [--note] [--commit]`: the next pass's merge thread reads the reports, and a finding declined with a note is settled, left out unless the code changes so the note no longer holds, and listed under `declined` in the result, not `findings`. A finding from your own open draft comment has `needsReviewer: true`, counted in `reviewerOpen`: only you close it. Only `complete` with no findings at the review's current head is clean; `stopped` means the reviewer stopped it; `stale` means the PR or folder moved since. One pass runs per review; starting one on the same diff returns the pending one. Passes leave the draft, Send and `bb review ready` alone, and post nothing. `bb review round start` and `round result` are deprecated aliases.
 
 Other BB threads and scripts can work with a review's draft comments. These commands change only the local draft; nothing is posted to GitHub until you submit:
 
@@ -601,7 +601,7 @@ After you submit, the panel reads **Review submitted**: the verdict, where it po
 
 ### Send comments to the main thread
 
-A review started with `bb review` in a thread has a main thread: the thread that started it in the review's folder, or for a PR or ref, the thread you ran it in. It's the thread that writes the code, and gets the comments you send. Nothing goes to GitHub.
+A review's main thread is its implementation thread: the thread that writes the code, and gets the comments you send. Bare `bb review` in a thread's folder makes that thread (or the thread leading it there) the main thread. Opening a PR's or a ref's review with `bb review <PR|ref>` doesn't link the thread it ran in: link one with Change thread or `bb review thread set`, or start one ([The implementation thread](#the-implementation-thread)). A review from before 1.18.0 keeps the thread `bb review` ran in as its main thread. Nothing goes to GitHub.
 
 The loop, for a thread's work in its folder:
 
@@ -642,8 +642,19 @@ The loop, for a thread's work in its folder:
   - On someone else's PR whose review a folder of yours joined, Push goes from that folder, and says first "This is @dana's PR: Push puts the commit on their branch, `feat/qa`. Push anyway to go on.", before its main thread is told anything; **Push anyway** goes on, as on your own PR below, and isn't asked again for that Push.
   - On your own PR with a fresh or forked thread working on it, or the folder it became a PR from, or one that joined its review, Push is in Finish review too. What you review is **Not pushed yet**: each time you open it, the review notes what it showed, and the commit is checked against that, at the PR's head. **Update first** opens it. That thread pushes `'<sha>:refs/heads/<branch>'` from its folder; for a fork's branch, to that fork's remote. A push that thread made because you told it to in its own chat didn't come from Push, so it gets the same note. On your PR the note reads "The fixer, a teammate or CI may have pushed them.": the fixer is that fresh or forked thread.
   - A branch name with a quote in it can't be pushed from here: push it from a terminal. Relayed asks and turns you didn't start never push.
-- **Fix in a new thread** hands the comments you choose to a new visible thread in the review's project instead. It runs on the **Review agent** setting, and is told not to push or change GitHub unless you ask in that thread.
+- **Fix in a new thread** sends the comments you choose to a new visible thread, where a fresh thread goes (the review's folder, or on a PR with none, a new worktree at its head), as a Send: each with an id it reports on. It becomes the main thread; the one before stays, unarchived. It runs on the **Implementation agent** setting, and is told not to push or change GitHub unless you ask in that thread.
 - **Send comments to the main thread** in Settings turns these off.
+
+### The implementation thread
+
+Agents and the command line reach the main thread with `bb review thread`:
+
+- `bb review thread <review> [--json]` shows it: its id, title, state (open, archived, gone), machine, folder and who set it (`bb review`, the picker, `cli`, or the review agent); the threads before it, with when each stopped; the comments sent and not reported yet; and the thread the review waits on.
+- `bb review thread set <review> <thread-id|self>` links a thread, with Change thread's checks. A folder's review takes only a thread in its folder: the refusal names `bb review thread new`, or `bb thread spawn --environment <env>` then `set`.
+- `bb review thread new <review>` starts one where a fresh thread goes and links it, printing `{threadId,title,environmentId,machine}`. `--brief` says what it's for (one line; bb passes a plugin no stdin, so pipe one with `--brief-stdin`); `--machine`, `--provider`, `--model` and `--effort` override the Implementation agent; `--with-open-comments` sends the draft's open comments with it. With a main thread already, it's **New implementation agent**: the new thread is told the old one, as `@thread:…`, and the ids of the comments still out with it, which move to it, so it reports on them and runs `bb review ready`. `--fork` forks the old thread instead. The old thread stays, unarchived.
+- `bb review thread detach <review>` leaves no main thread; the old one is kept.
+- One thread can be the main thread of several reviews. `bb review list --json` gives each review's `mainThreadId`.
+- The review agent has `set_main_thread`, `start_main_thread` (a brief, no comment needed: "come up to speed on this PR") and `send_message` (free text to the main thread, queued if it's busy). Each needs **Let the review agent act when you ask** and **Send comments to the main thread** on, and a turn you started; on someone else's PR it asks first. With no main thread, `send_message` offers `start_main_thread`.
 
 ### Feedback on your own PR
 
@@ -669,7 +680,7 @@ Open **Settings** from ⚙ in BB's title bar on All reviews, or **Review setting
 - **Plugin updates**.
 - **Notifications**.
 - **Guide generation**: **Guide writer agent**, **Detail level**, **Guide instructions**, and Stop.
-- **Review agent**: the **Review agent** setting, its instructions and prompts.
+- **Review agent**: the **Review agent** and **Implementation agent** settings, the review agent's instructions and prompts.
 - **Whose turn**: how reviews come back to you.
 - **Re-reviews**: what a re-review opens on, what changed since your review or all changes.
 - **Reading**.
@@ -783,7 +794,9 @@ The review agent learns from what you remove.
 
 ### Agents and machines
 
-**Guide writer agent** and **Review agent** each choose **Project defaults** or **Custom**.
+**Guide writer agent**, **Review agent** and **Implementation agent** each choose **Project defaults** or **Custom**.
+
+- The **Implementation agent** is what the threads the plugin starts to write code run on: fixers, a fresh main thread, Fix in a new thread, and `bb review thread new`. Project defaults is the project's, never the Review agent's. Each start can choose another machine, provider, model or effort.
 
 - A review's project is your Personal project, or the first project if there's none, for a review started from the panel, and the thread's project for one started with `bb review`.
 - **Project defaults** runs on the BB server with the provider, model, and reasoning effort BB remembers for the review's project. The review agent takes the project's permission mode too; the hidden guide writer, which needs no shell or edits, runs at the lowest mode its provider runs in: Accept Edits, else Auto, else the project's.
