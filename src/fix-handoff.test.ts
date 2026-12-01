@@ -255,3 +255,18 @@ test("Fix in a new thread takes over from the main thread: the old one is kept, 
   expect(review.mainThread?.threadId).toBe("fixer");
   expect(review.implementers).toEqual([expect.objectContaining({ threadId: "coder", until: expect.any(Number) })]);
 });
+
+test("with Send comments to the main thread off, Fix in a new thread only hands over the comments: the draft and the main thread stay as they were", async () => {
+  const { bb, store, spawns } = host();
+  await ownPr(store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, (await store.getPreferences()).revision);
+  const before = await store.getDraft("pr-1");
+  expect(await start(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).toMatchObject({ ok: true, threadId: "fixer", title: "Fixes for web#12 · Retry uploads" });
+  expect(spawns()[0]).toMatchObject({ projectId: "p1", environment: { type: "project-default" } });
+  expect(spawns()[0].prompt).toContain("Name this better.");
+  expect(spawns()[0].prompt).not.toContain("bb review report");
+  expect(await store.getDraft("pr-1")).toEqual(before);
+  const review = (await store.getReview("pr-1"))!;
+  expect(review.mainThread?.threadId).toBe("coder");
+  expect(review.sends ?? []).toEqual([]);
+});

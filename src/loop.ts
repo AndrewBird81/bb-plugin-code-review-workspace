@@ -12,7 +12,7 @@ import type { AsyncStore } from "./store-queue";
 import { assistantReview, mergedAway } from "./draft-comments";
 import { requireReviewRevision, reviewRevision } from "./review-revision";
 import { isMissingThread } from "./thread-errors";
-import { branchLine, checkedOutBranchLine, commentText, fenced, fixerTitle, implementationExecution, onMachine, type ExecutionChoice, GUARD, GUARD_BUT_PUSH, header, isOwnChange, onlyLocal, placed, theirPr, where, type Placed } from "./fix-handoff";
+import { branchLine, checkedOutBranchLine, commentText, fenced, fixMessage, fixerTitle, implementationExecution, onMachine, type ExecutionChoice, GUARD, GUARD_BUT_PUSH, header, isOwnChange, onlyLocal, placed, theirPr, where, type Placed } from "./fix-handoff";
 import { detachedState, homeShort, mainThreadState } from "./feature-review";
 import { diffFilesHead } from "./env-diff";
 import { pruneDiffs } from "./feedback-view";
@@ -737,6 +737,14 @@ export async function startFixThread(deps: Deps, targetKey: string, picked: read
   const comments = chosen.filter((comment) => !isLocal(comment));
   const keptLocal = chosen.length - comments.length;
   if (!comments.length) throw new Error(keptLocal ? onlyLocal(keptLocal, "started", sendOn) : "Those comments are no longer in the draft.");
+  // With Send comments to the main thread off, it's only handed the comments: the draft stays as it is, and the review
+  // gets no main thread, as before Fix in a new thread became a Send.
+  if (!sendOn) {
+    const { patch, stale, preExisting } = await store.exclusive(async (tx) => ({ patch: await tx.patch(targetKey), stale: await tx.staleDraftComments(targetKey), preExisting: (await tx.getPreferences()).preferences.knobs.preExistingFindings }));
+    const shown = await placed(bb, store, review);
+    const went = await go(deps, shown, { fresh: { environment: { type: "project-default" }, said: "in the review’s project" } }, fixMessage(shown, comments, patch, stale, preExisting));
+    return { ok: true, threadId: went.threadId, title: went.title ?? fixerTitle(shown, guideTitle), ...keptLocal ? { keptLocal } : {} };
+  }
   const sent = await send(deps, targetKey, comments, { force: true, startNew: true, setBy: "picker" });
   if (!sent.ok) return { ok: false, warning: sent.warning, offers: ["anyway"] };
   // Its title names the review as you named it.
