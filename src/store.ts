@@ -164,8 +164,13 @@ export interface ReviewLifecycle {
   feature?: FeatureReview | null;
   /** The thread a Send goes to: the thread that started the folder's review, or a fixer. Null for none yet. */
   mainThread?: MainThread | null;
-  /** The threads that were the main thread before `mainThread`, oldest first. */
+  /** The threads that were the main thread before `mainThread`, oldest first, each with when it stopped (`until`). */
   implementers?: MainThread[];
+  /**
+   * Reports on review passes' findings (`bb review report <passId>:<n>`), by the finding's id, with the finding as it was:
+   * the next pass's merge thread reads them, and a finding declined with a note is settled (src/review-pass.ts).
+   */
+  passReports?: Record<string, PassReport>;
   /** The Sends, oldest first: the last 20, and any a comment or a GitHub thread still names (setLifecycle drops the rest). */
   sends?: SendEntry[];
   /** On your own PR, the GitHub threads sent to a fixer, by the thread's id: the id and Send they went in, and the fixer's report. */
@@ -362,6 +367,9 @@ export interface FeatureReview {
   guideOlderThanDiff?: "update" | "include" | "push" | "pr" | null;
 }
 
+/** A report on a review pass's finding: what the implementer did, and the finding it's on. */
+export interface PassReport { outcome: "done" | "declined"; note?: string; commit?: string; threadId: string | null; at: number; file?: string; line?: number; body: string; source: "focus" | "agent" | "draft" }
+
 /** A thread that fixes the review's comments. */
 export interface MainThread {
   threadId: string;
@@ -377,6 +385,14 @@ export interface MainThread {
    * one (lib/fixer.ts), never its branch, which BB says only later.
    */
   fixer?: { sha: string; at: number };
+  /** Who made it the main thread: bare `bb review` in its folder, the page's picker or Send, `bb review thread`, or the review agent. Absent before 1.18.0. */
+  setBy?: "bb review" | "picker" | "cli" | "agent";
+  /** What it was told to do when the plugin started it, if it was given a brief. */
+  brief?: string;
+  /** The agent it was started with, when one was chosen (Implementation agent, or the call's own); absent for the project's defaults. */
+  execution?: { hostId?: string; providerId: string; model: string; reasoningLevel: string };
+  /** On `implementers`: when it stopped being the main thread. Absent on records from before 1.18.0. */
+  until?: number;
 }
 
 /** One Send or Send now. The diff it was sent at is kept as the snapshot `send:<n>`. */
