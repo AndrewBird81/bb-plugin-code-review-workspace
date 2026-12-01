@@ -1,7 +1,7 @@
 // The review assistant's conversation, and starting a new thread to fix comments; Send is the loop's (src/loop.ts).
 import { endAssistantWaits, getConversation, newConversation, startConversation } from "./agent";
 import { noteInserted } from "./asking";
-import { startFixThread } from "./fix-handoff";
+import { startFixThread } from "./loop";
 import { clearAsks } from "./asks";
 import type { RpcHandlers, ServeDeps } from "./server-modules";
 
@@ -36,7 +36,7 @@ export function register(deps: ServeDeps) {
       return { ok: true };
     },
     startFixThread({ targetKey, comments, force }) {
-      return startFixThread(bb, store, targetKey, comments, force);
+      return startFixThread(deps, targetKey, comments, force);
     },
   } satisfies Partial<RpcHandlers>;
   return { handlers };

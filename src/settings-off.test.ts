@@ -265,7 +265,7 @@ test("with every toggle off, a local review whose code changed says nothing new"
 test("with every toggle off, a review a thread started offers no thread to send to and sends nothing", async () => {
   const { bb, harness, store } = await host();
   await plugin(bb);
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder" });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.upsertDraftComment("pr-1", { file: "a.ts", line: 1, side: "RIGHT", body: "Fix it." });
   expect(await harness.behavior.callRpc("getSourceThread", { targetKey: "pr-1" })).toEqual({ thread: null });
   await expect(harness.behavior.callRpc("sendToSourceThread", { targetKey: "pr-1", comments: [{ file: "a.ts", line: 1, side: "RIGHT" }] })).rejects.toThrow("Send to thread is off");

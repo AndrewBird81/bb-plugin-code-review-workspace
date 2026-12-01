@@ -153,7 +153,7 @@ bb review my-feature --base main     # what the branch changed since it left mai
 bb review https://github.com/acme/web/pull/42
 ```
 
-- Your comments go to the review's main thread, the thread that writes the code: **Send** in Finish review takes the ones you pick, and **Send to fix** on a comment sends it alone. **Main thread ↗** goes to that thread, and back with its **Review · 2 open ↗**; **Show beside review** shows its chat in BB's side panel instead. **Fix in a new thread** starts a new one instead. Nothing goes to GitHub.
+- Your comments go to the review's main thread, the thread that writes the code: **Send** in Finish review takes the ones you pick, and **Send to fix** on a comment sends it alone. **Main thread ↗** goes to that thread, and back with its **Review · 2 open ↗**; **Show beside review** shows its chat in BB's side panel instead. **Fix in a new thread** starts a new one, which becomes the main thread. Agents show, set, start or detach it with `bb review thread`; opening a PR's review from a thread doesn't link it. Nothing goes to GitHub.
 - Each comment gets an id the thread reports on. It's told not to push until you say, unless you turn on **Let it push when done**.
 - Once it has reported them all, or says it's finished, the review comes back **Ready to re-review**, with the review agent's check of each fix. Each card says where its fix stands: **Done for me** and **Won't fix** settle it in BB alone; **Reopen** sends it with the next Send.
 - On your own change, Submit posts only open comments: ones sent to fix or marked **Done for me** or **Won't fix** stay in BB.

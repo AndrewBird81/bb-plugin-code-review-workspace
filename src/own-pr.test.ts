@@ -361,12 +361,23 @@ test("on a PR whose own folder BB removed, the fixer that took over is still tol
 
 test("Start a fresh thread from the Main thread tab, on a PR with no folder, starts a fixer at its head, briefed as one", async () => {
   const p = await ownPr({ main: false, coder: null });
-  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toEqual({ ok: true });
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toMatchObject({ ok: true });
   const [spawn] = p.calls("threads.spawn");
   expect(spawn.environment).toMatchObject({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
   expect(spawn.prompt).toContain("You're this review's main thread now");
   expect(spawn.prompt).toContain("`git push origin 'HEAD:refs/heads/retry-uploads'`");
   expect(spawn.prompt).not.toMatch(/check out the branch/i);
+});
+
+test("New implementation agent with fork, on a PR with no folder, forks the main thread at the PR's head and links the fork", async () => {
+  const p = await ownPr();
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true, fork: true })).toMatchObject({ ok: true, threadId: "forked" });
+  expect(p.calls("threads.spawn")).toEqual([]);
+  expect(p.calls("threads.fork")).toEqual([expect.objectContaining({ sourceThreadId: "coder", environment: expect.objectContaining({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } }) })]);
+  expect(p.calls("threads.send").at(-1)!.input[0].text).toContain("You're a fork of @thread:coder");
+  const review = (await p.store.getReview("pr-1"))!;
+  expect(review.mainThread).toMatchObject({ threadId: "forked", origin: "forked", setBy: "picker" });
+  expect(review.implementers).toEqual([expect.objectContaining({ threadId: "coder" })]);
 });
 
 test("a GitHub item the review no longer has is left out of a Send, which says how many; with nothing left, it says so plainly", async () => {

@@ -67,6 +67,7 @@ import * as reviewAgentTools from "./src/review-agent-tools";
 import * as relaysModule from "./src/relays";
 import * as threadSurfaces from "./src/thread-surfaces";
 import * as reviewStatus from "./src/review-status";
+import * as threadCommand from "./src/thread-command";
 import { publicContract } from "./src/public-contract";
 import { createClassifier, fromOwnAgent, ledgerEvents } from "./src/asking";
 
@@ -339,6 +340,7 @@ function servePlugin(bb: BbPluginApi, { configured, store, interrupted }: Awaite
   const feature = featureReview.register(moduleDeps);
   const opening = openPr.register(moduleDeps);
   const sends = loop.register(moduleDeps);
+  const mainThreads = threadCommand.register(moduleDeps);
   const reports = reportsModule.register(moduleDeps);
   const passes = reviewPass.register(moduleDeps);
   const own = ownPr.register(moduleDeps);
@@ -348,7 +350,7 @@ function servePlugin(bb: BbPluginApi, { configured, store, interrupted }: Awaite
   const watching = prWatch.register(moduleDeps);
   focusTools.register(moduleDeps);
   const stubs = rpcStubs.register();
-  const handlers: RpcHandlers = merge(settings.handlers, reviews.handlers, githubThreads.handlers, draft.handlers, assistant.handlers, turn.handlers, agents.handlers, feature.handlers, opening.handlers, relays.handlers, sends.handlers, reports.handlers, own.handlers, threadPages.handlers, pushing.handlers, watching.handlers, passes.handlers, stubs.handlers);
+  const handlers: RpcHandlers = merge(settings.handlers, reviews.handlers, githubThreads.handlers, draft.handlers, assistant.handlers, turn.handlers, agents.handlers, feature.handlers, opening.handlers, relays.handlers, sends.handlers, reports.handlers, own.handlers, threadPages.handlers, pushing.handlers, watching.handlers, passes.handlers, mainThreads.handlers, stubs.handlers);
   const published: PublicHandlers = merge(status.published, feature.published);
   const guard = <T extends object>(handlers: T): T => Object.fromEntries(Object.entries(handlers).map(([name, handler]) =>
     [name, (input: unknown) => updates.run(() => (handler as (input: unknown) => unknown)(input))])) as unknown as T;
@@ -367,7 +369,7 @@ function servePlugin(bb: BbPluginApi, { configured, store, interrupted }: Awaite
     experimental_description: "Code Review Workspace for other plugins: where each review stands, who it waits on, whether you've approved the code as it is now and since when; and starting a review of a thread's changes.",
   });
   listen(bb, [events.events, agents.events, feature.events, ledgerEvents(bb), sends.events, reports.events, own.events, pushing.events, watching.events, focusEvents(bb, store)]);
-  const subcommands: Subcommands = merge(reviews.commands, draft.commands, relays.commands, reports.commands, passes.commands);
+  const subcommands: Subcommands = merge(reviews.commands, draft.commands, relays.commands, reports.commands, passes.commands, mainThreads.commands);
 
   // Tools go only to THIS plugin's own spawned threads, by the role each is recorded with: a thread can retitle
   // itself, so its title chooses only while its spawn is in flight, before its id is recorded.
@@ -434,6 +436,8 @@ function servePlugin(bb: BbPluginApi, { configured, store, interrupted }: Awaite
       // On SQLite, the instance a reload replaces shares data.db, and may write after this one read configure's view,
       // which reads a guide again only when a call can change it: it's all read again once, after the first pass's first turn.
       if (sharedWithReplaced) configured.readAllAfterNextTurn();
+      // Reviews from before 1.18.0 keep the thread bb review ran in as their main thread, once.
+      await updates.run(async () => { for (const key of await loop.adoptSourceThreads(bb, store)) changed(key); }, false).catch((error) => bb.log.warn(`Could not keep earlier reviews' threads as their main threads: ${String(error)}`));
       // What happened to the main threads while the plugin was down: BB doesn't tell its events again.
       await updates.run(() => reports.reconcile(), false).catch((error) => bb.log.warn(`Could not read the main threads again: ${String(error)}`));
       // Passes a reload interrupted end failed, telling their subscribers.

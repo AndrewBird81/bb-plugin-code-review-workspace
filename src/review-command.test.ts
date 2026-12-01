@@ -313,6 +313,17 @@ test("bb review records the thread it ran in as the review's source thread, neve
   expect((await store.getReview(key))?.sourceThreadId).toBe("fixer");
 });
 
+test("opening a PR's review isn't linking it: the thread bb review <PR> ran in isn't its main thread, and a Send has nowhere to go", async () => {
+  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {}, get: async () => ({ title: null }) } } as any });
+  await plugin(bb);
+  const store = testStore(bb);
+  expect(await harness.behavior.runCli([url], { threadId: "coder", projectId: "p1", cwd: process.cwd() })).toMatchObject({ exitCode: 0 });
+  const review = (await store.getReview(key))!;
+  expect(review.sourceThreadId).toBe("coder");
+  expect(review.mainThread ?? null).toBeNull();
+  expect(await harness.behavior.callRpc("getSourceThread", { targetKey: key })).toEqual({ thread: null });
+});
+
 test("bb review links to the review where BB has an app URL, and says to open the panel where it hasn't, or with its switch off", async () => {
   // The guide is still building when the command runs again.
   const linked = createFakePluginHost({ pluginId: "code-review-workspace", appUrl: "https://bb.example/", sdk: { threads: { spawn: async () => ({ id: "th_1" }), wait: () => new Promise(() => {}), archive: async () => {}, stop: async () => {} } } });
@@ -354,8 +365,8 @@ test("bb review list lists your reviews in All reviews' order, as text or JSON; 
   // Each with its agent's thread, for bb thread tell; null before it has one.
   await store.setAssistantThread("pr-9", "thr_agent9");
   expect(JSON.parse((await list("--json")).stdout!).reviews).toEqual([
-    { key: "ref-1", id: "repo:feature", title: "main...feature", whoseTurn: "Needs review", turn: "Ready", status: "guide ready", agentThreadId: null },
-    { key: "pr-9", id: "web#9", title: "Retry uploads", whoseTurn: "Archive", turn: "Merged", status: "guide building", url: "https://github.com/acme/web/pull/9", agentThreadId: "thr_agent9" },
+    { key: "ref-1", id: "repo:feature", title: "main...feature", whoseTurn: "Needs review", turn: "Ready", status: "guide ready", agentThreadId: null, mainThreadId: null },
+    { key: "pr-9", id: "web#9", title: "Retry uploads", whoseTurn: "Archive", turn: "Merged", status: "guide building", url: "https://github.com/acme/web/pull/9", agentThreadId: "thr_agent9", mainThreadId: null },
   ]);
   expect(await list("--all")).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("usage: bb review list [--json]") });
   await store.setAssistantThread("ref-1", "assistant-1");

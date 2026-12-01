@@ -255,7 +255,7 @@ async function renderCard(rpc: Record<string, unknown>, comment: Record<string, 
   const draft = { targetKey: "k", verdict: "COMMENT", body: "", comments: [{ file: "src/a.ts", line: 2, side: "RIGHT", body: "Rename this.", ...comment }] };
   updateComments("k", { expanded: "draft:src/a.ts:2:RIGHT" });
   const component = () => <ReviewLinksContext.Provider value={{ status: { posts: false, own: true }, editor: null, ...links }}>
-    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder" } as any} workspace={{ mainThread: { threadId: "coder", title: "Build snooze", machine: "MaxBook" }, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
+    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } } as any} workspace={{ mainThread: { threadId: "coder", title: "Build snooze", machine: "MaxBook" }, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
   </ReviewLinksContext.Provider>;
   const slot = renderSlot({ component }, {}, { rpc: { setReviewPresence: () => ({ ok: true }), getReviewerNotes: () => ({ body: "", revision: 0 }), getDraft: () => ({ draft, stale: [], discussions: [] }), getSourceThread: () => MAIN, ...rpc } as any });
   await slot.findByText("Draft saved");

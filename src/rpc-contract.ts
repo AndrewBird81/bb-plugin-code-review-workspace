@@ -505,10 +505,54 @@ export const rpcContract = defineRpcContract({
     input: z.object({ targetKey: z.string(), letPush: z.boolean() }).strict(),
     output: z.object({ ok: z.boolean(), error: z.string().optional() }),
   },
-  /** Send to this thread from now on: one working in the review's folder; with fresh, a new one started there. */
+  /**
+   * Send to this thread from now on: one working in the review's folder; with fresh, a new one started where a fresh
+   * one goes, with a main thread already, New implementation agent: briefed with a handoff, or with fork, a fork of it.
+   * machine, provider, model and effort override the Implementation agent. threadId: the one started.
+   */
   setMainThread: {
-    input: z.union([z.object({ targetKey: z.string(), threadId: z.string().min(1) }).strict(), z.object({ targetKey: z.string(), fresh: z.literal(true) }).strict()]),
-    output: z.object({ ok: z.boolean(), error: z.string().optional() }),
+    input: z.union([
+      z.object({ targetKey: z.string(), threadId: z.string().min(1) }).strict(),
+      z.object({
+        targetKey: z.string(), fresh: z.literal(true), brief: z.string().max(20_000).optional(), machine: z.string().max(200).optional().describe("A machine's host id."),
+        provider: z.string().max(200).optional(), model: z.string().max(200).optional(), effort: z.string().max(200).optional(),
+        fork: z.boolean().optional(), withOpenComments: z.boolean().optional(),
+      }).strict(),
+    ]),
+    output: z.object({ ok: z.boolean(), error: z.string().optional(), threadId: z.string().optional() }),
+  },
+  /** Leave the review with no main thread: the one it had is kept, among the threads before. */
+  detachMainThread: { input: targetKey, output: z.object({ ok: z.boolean(), error: z.string().optional() }) },
+  /**
+   * Free text to the main thread, after its turn if it's busy. Not ok: warning, and offers anyway (force sends) or
+   * start (no main thread to tell: start one).
+   */
+  sendMessage: {
+    input: z.object({ targetKey: z.string(), text: z.string().min(1).max(20_000), force: z.boolean().optional() }).strict(),
+    output: z.union([
+      z.object({ ok: z.literal(true), delivery: z.enum(["sent", "queued"]), threadId: z.string(), title: z.string().nullable() }),
+      z.object({ ok: z.literal(false), warning: z.string(), offers: z.array(z.enum(["anyway", "start"])) }),
+    ]),
+  },
+  /** What bb review thread shows: the main thread, the threads before it, the comments out unreported, and who it waits on. */
+  mainThreadInfo: {
+    input: targetKey,
+    output: z.object({
+      review: z.string(), mainThreadId: z.string().nullable(), title: z.string().nullable(), state: z.enum(["open", "archived", "gone"]).nullable(),
+      machine: z.string().nullable(), folder: z.string().nullable(), setBy: z.string().nullable(),
+      implementers: z.array(z.object({ threadId: z.string(), title: z.string().nullable(), until: z.number().nullable() })),
+      openSends: z.array(z.string()), waitsOnThreadId: z.string().nullable(),
+    }),
+  },
+  /** Threads to pick as the main thread: by query (BB's search), else the latest; the review's project's unless allProjects. */
+  searchThreads: {
+    input: z.object({ query: z.string().max(500), includeArchived: z.boolean().optional(), allProjects: z.boolean().optional(), targetKey: z.string().optional() }).strict(),
+    output: z.object({
+      threads: z.array(z.object({
+        id: z.string(), title: z.string().nullable(), project: z.string().nullable(), projectId: z.string(), folder: z.string().nullable(),
+        machine: z.string().nullable(), status: z.string(), archived: z.boolean(),
+      })),
+    }),
   },
   /**
    * Not pushed yet, on a PR: what its own folder, or without one its main thread's, a fixer's, has that the PR's head

@@ -124,6 +124,7 @@ export const preferencesSchema = z.object({
   rereviewShows: z.enum(["since", "all"]),
   guideAgent: agentExecutionSchema.nullable(),
   assistantAgent: agentExecutionSchema.nullable(),
+  implementationAgent: agentExecutionSchema.nullable(),
   wakeOnReplies: z.enum(["questions", "any"]),
   pushChecks: z.enum(["off", "progress", "ready"]),
   trackGithubReviews: z.boolean(),
