@@ -363,5 +363,8 @@ test("with its base gone, the chip names what the diff is really against, as the
     { ...local, feature: { ...feature, baseRef: "origin/feat/parent", baseFrom: "automatic", baseCommits: 1, baseNotice: notice, baseUsed: LAST, mergeBaseRef: LAST } }, {}, "overview");
   const chip = await slot.findByRole("button", { name: "Diff base: abababa · 1 commit, automatic. Choose another" });
   expect(chip.textContent).not.toContain("origin/feat/parent");
+  // Nor does the header's range beside it: it names the same commit.
+  expect(slot.queryByText("origin/feat/parent")).toBeNull();
+  expect(slot.getByText("snooze-checks into abababa")).toBeTruthy();
   slot.lifecycle.unmount();
 });

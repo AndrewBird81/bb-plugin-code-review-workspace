@@ -24,7 +24,7 @@ import { SnoozeChoices } from "./SnoozeChoices";
 import { useReviewActions } from "./ReviewActions";
 import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { timeAgo } from "./time-ago";
-import { FolderBase } from "./reading/DiffOptions";
+import { diffBase, FolderBase } from "./reading/DiffOptions";
 
 /** A text button in a line of text is 44px tall on a coarse pointer, its words centred in it. */
 const TOUCH_TEXT = "pointer-coarse:min-h-11";
@@ -272,9 +272,9 @@ export const ReviewHeader = memo(function ReviewHeader({ review, guideTitle, che
   const snooze = onSnooze && <Snooze review={review} snoozing={snoozing} onSnooze={onSnooze} />;
   const identity = reviewIdentity(review, guideTitle);
   // A PR's branches; a local review's range, its head as the id has it: main ← snooze-checks. A single ref is in the id;
-  // a folder's review has its base and branch.
+  // a folder's review has its base, the one its diff is really against, and branch.
   const range = review.kind === "ref" && !review.feature ? review.gitRef?.split(/\.{2,3}/) : null;
-  const [base, head] = review.kind === "ref" && review.feature ? [review.feature.baseRef, branchLabel(review.feature.branch)]
+  const [base, head] = review.kind === "ref" && review.feature ? [diffBase(review.feature), branchLabel(review.feature.branch)]
     : range ? range.length === 2 && range[0] && range[1] ? [range[0], branchLabel(range[1])] : [null, null] : [review.base, review.head];
   const path = review.kind === "ref" ? review.place?.path ?? review.cwd : undefined;
   // Beside its folder, a local id needn't add the folder's end to tell it apart.

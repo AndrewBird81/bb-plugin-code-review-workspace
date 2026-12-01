@@ -252,6 +252,13 @@ export function DiffOptions({ threads, className }: { threads: boolean; classNam
   );
 }
 
+/**
+ * What a folder's diff is really against, as its header and base chip say it: a gone base's last commit (`baseUsed`,
+ * shortened to 7), as the warning under it says, else the base it names.
+ */
+export const diffBase = (feature: { baseRef: string; baseUsed?: string | null }) =>
+  feature.baseUsed ? /^[0-9a-f]{40}/.test(feature.baseUsed) ? feature.baseUsed.slice(0, 7) : feature.baseUsed : feature.baseRef;
+
 /** Where a folder's diff base came from, as its chip and Diff options say it. */
 const baseFromLabel = (feature: { baseFrom?: "pr" | "chosen" | "automatic"; chosenBase?: string }) =>
   feature.baseFrom === "pr" ? "PR" : feature.baseFrom ?? (feature.chosenBase ? "chosen" : "automatic");
@@ -268,8 +275,7 @@ export function FolderBase() {
   const feature = review.kind === "ref" && review.feature && !review.feature.folderGone ? review.feature : null;
   if (!feature) return null;
   const commits = typeof feature.baseCommits === "number" ? ` · ${feature.baseCommits} ${feature.baseCommits === 1 ? "commit" : "commits"}` : "";
-  // What the diff is really against: a gone base's last commit, as the warning under it says, not the name it had.
-  const against = feature.baseUsed ? /^[0-9a-f]{40}/.test(feature.baseUsed) ? feature.baseUsed.slice(0, 7) : feature.baseUsed : feature.baseRef;
+  const against = diffBase(feature);
   return <div className="space-y-2">
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
