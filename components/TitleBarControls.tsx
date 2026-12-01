@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import type { rpcContract } from "../src/rpc-contract";
 import { useAppPanel } from "../lib/app-panel";
 import { panelPage, useNeedsYou, useTabShown } from "../lib/workspace-store";
+import { askChangeThread } from "../lib/main-thread";
 import type { WorkspaceApi } from "../lib/workspace-context";
 import { CompactViewportOverrideProvider } from "./ui/hooks/use-compact-viewport";
 import { Button } from "./ui/button";
@@ -61,9 +62,10 @@ export function ReviewControls({ api, threads = false, phone = false }: { api: W
             {!phone && <span className={label}>Agent</span>}
           </Button>
         </Hint>
-        {!phone && api.mainThread && <Hint label={mainShown ? "Hide main thread" : "Show main thread beside review"} container={container}>
+        {/* There while Send to thread is on: without a main thread, the tab is where you choose or start one. On a phone, BB's panel covers the page. */}
+        {api.sendToThread && <Hint label={mainShown ? "Hide main thread" : api.mainThread ? "Show main thread beside review" : "Choose a main thread"} container={container}>
           <Button variant="ghost" size="sm" aria-label="Main thread" aria-pressed={mainShown} className={icon} onClick={() => mainShown ? appPanel?.close() : panel.open("main")}>
-            <Icon name="Code" aria-hidden /><span className={label}>Main thread</span>
+            <Icon name="Code" aria-hidden />{!phone && <span className={label}>Main thread</span>}
           </Button>
         </Hint>}
         {(status || localToSend !== null) && <Hint label={keyHint("Finish review", "s", api.shortcuts)} container={container}>
@@ -111,7 +113,9 @@ export function ReviewMenu({ api, threads = false, className }: { api: Workspace
   const leading: ReviewMenuItem[] = [
     ...api.layout.mode === "phone" ? [{ label: "All reviews", icon: "ChevronLeft", onSelect: () => void api.leave() } satisfies ReviewMenuItem] : [],
     { label: "Find in review", icon: "Search", keys: api.shortcuts ? "/" : undefined, onSelect: api.nav.find },
-    ...api.mainThread ? [{ label: "Go to main thread ↗", icon: "ArrowUpRight", onSelect: () => navigate.toThread(api.mainThread!.threadId) } satisfies ReviewMenuItem] : [],
+    ...api.mainThread ? [{ label: "Go to main thread ↗", icon: "ArrowUpRight", onSelect: () => navigate.toThread(api.mainThread!.threadId) } satisfies ReviewMenuItem]
+      // None yet: the Main thread tab, which is the picker then.
+      : api.sendToThread ? [{ label: "Choose main thread…", icon: "Code", onSelect: () => { askChangeThread(api.targetKey); api.panel.open("main"); } } satisfies ReviewMenuItem] : [],
     { label: api.display.commentsFolded ? "Unfold comments in code" : "Fold comments in code", icon: api.display.commentsFolded ? "ChevronsDown" : "ChevronsUp", keys: api.shortcuts ? "i" : undefined, onSelect: () => api.display.setCommentsFolded(!api.display.commentsFolded) },
   ];
   const afterOptions: ReviewMenuItem[] = api.fullscreen.available ? [{ label: api.fullscreen.on ? "Exit full screen" : "Full screen", icon: api.fullscreen.on ? "Minimize2" : "Maximize2", keys: api.shortcuts ? "⇧F" : undefined, onSelect: api.fullscreen.toggle }] : [];
