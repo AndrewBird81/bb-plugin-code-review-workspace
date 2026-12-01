@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.18.0 — 2026-12-01
+
+A review and its implementation thread: link, start, hand over and jump between them, from the review, the thread, the CLI and the review agent. Still **BB 0.48+** (plugin SDK **0.6.79+**) with Node 24+. No schema migration: on its first start, a review whose Sends went to the thread that opened it gets that thread as its main thread, once. Rolling back to 1.17.0 keeps reviews and drafts; 1.17.0 ignores the new main-thread fields.
 
 - **Opening isn't linking:** `bb review <PR|ref>` no longer makes the thread it ran in the review's main thread; bare `bb review` in a folder, Change thread and `bb review thread set` do. A review whose Sends went to that thread keeps it, linked once at start (`setBy: "bb review"`), unless the thread is deleted, archived, hidden or unreadable; one with no Send there isn't linked. `sourceThreadId` stays, as history.
 - **`bb review thread`:** shows a review's implementation thread (`--json`: `mainThreadId`, title, state, machine, folder, `setBy`, `implementers` with `until`, `openSends`, `waitsOnThreadId`); `set <thread-id|self>`; `new` with `--brief`, `--machine`, `--provider`, `--model`, `--effort`, `--fork`, `--with-open-comments`, which with a main thread already hands over to the new one, with the old thread and the comments out with it, kept unarchived; and `detach`. `--fork` keeps the old thread's agent and machine, so it refuses the agent and machine flags. `state` and `setBy` are null when not known. The review agent's briefs and messages reach the thread introduced as its and fenced as data; what the reviewer types goes as they wrote it. Errors name the next command. `bb review list --json` adds `mainThreadId`.
