@@ -81,7 +81,7 @@ bb review thread detach <review>
   Settings' Implementation agent, else the project's defaults; the flags override it. It prints
   `{threadId,title,environmentId,machine}`. With a main thread already, the new one takes over: its brief names the
   old thread and the comments out with it, which it reports on now. `--fork` forks the old thread instead. The old
-  thread stays, unarchived. One-line briefs only: bb passes no stdin, so pipe one line with `--brief-stdin`.
+  thread stays, unarchived. A brief may run to several lines: `--brief "$(cat brief.md)"` passes a file's text. bb gives a plugin no stdin, so `--brief-file -` is refused, and `--brief-stdin` takes one piped line of up to 16 KiB.
 - `detach` leaves no main thread; the old one is kept.
 - The review agent has the same: `set_main_thread`, `start_main_thread` (a brief, no comment needed, as for "come up
   to speed on this PR") and `send_message` (free text), in a turn the reviewer started.

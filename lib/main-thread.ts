@@ -15,7 +15,7 @@ export const recipientOf = (review: Pick<ReviewLifecycle, "mainThread"> | null |
  * The review's main thread while Send to thread is on and `active`: undefined until the server answers, null for none
  * (or the server couldn't say). It asks again when the main thread changes, and on `reload`, as after a Send.
  */
-export function useMainThread(targetKey: string, review: Pick<ReviewLifecycle, "mainThread" | "sourceThreadId"> | null | undefined, active = true): { thread: MainThreadLink | null | undefined; reload(): void } {
+export function useMainThread(targetKey: string, review: Pick<ReviewLifecycle, "mainThread"> | null | undefined, active = true): { thread: MainThreadLink | null | undefined; reload(): void } {
   const rpc = useRpc<typeof rpcContract>();
   const sendOn = useKnob("sendToThread");
   const recipient = sendOn ? recipientOf(review) : null;

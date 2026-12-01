@@ -81,7 +81,10 @@ test("bb review thread shows none and names the next command; set links a thread
   expect((await s.store.getReview(KEY))!.mainThread).toMatchObject({ threadId: "orch", origin: "adopted", setBy: "cli" });
   const shown = JSON.parse((await s.cli([KEY, "--json"])).stdout!);
   expect(shown).toMatchObject({ review: KEY, mainThreadId: "orch", title: "Orchestrator", state: "open", setBy: "cli", implementers: [], openSends: [], waitsOnThreadId: null });
-  expect(await s.cli(["new", KEY, "--brief-file", "-"])).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("--brief-stdin") });
+  expect(await s.cli(["new", KEY, "--brief-file", "-"])).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('--brief "$(cat brief.md)"') });
+  // A brief of several lines, as $(cat file) passes it, arrives whole.
+  expect(await s.cli(["new", KEY, "--brief", "First line.\nSecond line."])).toMatchObject({ exitCode: 0 });
+  expect(s.spawns().at(-1)!.prompt).toContain("First line.\nSecond line.");
 });
 
 test("bb review thread new with a main thread hands over: briefed with the old thread and the comments out with it, which move to the new thread, so report and ready work there", async () => {

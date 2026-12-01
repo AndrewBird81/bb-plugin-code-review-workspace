@@ -34,7 +34,8 @@ export const THREAD_USAGE = [
   "           its head) on Settings' Implementation agent, else the project's defaults, and make it the main thread.",
   "           With a main thread already, it's handed over: told the old thread, and the comments out with it, which",
   "           it reports on now. The old thread stays, unarchived. Prints {threadId,title,environmentId,machine}.",
-  "    --brief               what it's to do, in a line; pipe one line with --brief-stdin",
+  "    --brief               what it's to do; several lines too, as --brief \"$(cat brief.md)\". --brief-stdin",
+  "                          takes one piped line, up to 16 KiB",
   "    --machine             a machine by id or name, for a thread in a new worktree",
   "    --provider/--model/--effort   the agent, over the Implementation agent",
   "    --fork                fork the main thread instead, which keeps what it knows, its agent and machine, and",
@@ -151,7 +152,7 @@ export function register(deps: ServeDeps) {
       if (!arg.startsWith("--")) { positional.push(arg); continue; }
       const name = arg.slice(2);
       if (name === "fork" || name === "with-open-comments" || name === "json") { flags.add(name); continue; }
-      if (name === "brief-file") return usage("bb gives a plugin no stdin, so --brief-file can't read it. Pass --brief <text>, or pipe one line with --brief-stdin.");
+      if (name === "brief-file") return usage("bb gives a plugin no stdin, so --brief-file can't read it. Pass the file's text with --brief \"$(cat brief.md)\", or pipe one line (up to 16 KiB) with --brief-stdin.");
       if (!["brief", "machine", "provider", "model", "effort"].includes(name)) return usage(`thread new doesn't take ${arg}.`);
       if (values[name] !== undefined) return usage(`${arg} is given twice.`);
       if (i + 1 >= args.length) return usage(`${arg} needs a value.`);
