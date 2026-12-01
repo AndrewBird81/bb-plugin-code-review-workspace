@@ -98,6 +98,15 @@ test("the index lists each review by its main thread, the threads before it, its
   expect(s.calls).toEqual([]);
 });
 
+test("with Send to thread off, no thread is a review's main thread to its pages, though it stays linked", async () => {
+  const s = await setup();
+  const store = testStore(s.bb);
+  await store.saveReview({ targetKey: "pr-b", kind: "pr", repo: "acme/api", number: 4, status: "ready", createdAt: 2 });
+  await store.setLifecycle("pr-b", { mainThread: { threadId: "pr-fixer", environmentId: null, origin: "fresh", since: 2 } });
+  await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, 0);
+  expect((await s.call("threadLinks", null)).reviews).toEqual([{ targetKey: "pr-b", createdAt: 2, main: null, threads: ["pr-fixer"], folder: null }]);
+});
+
 test("a review as a thread page reads it: its place for its id, and only its open comments counted", async () => {
   const s = await setup();
   await s.call("reviewThreadChanges", { threadId: "main" });

@@ -31,8 +31,10 @@ export function register(deps: ServeDeps) {
       const links = reviews.filter((review) => !review.archivedAt && !review.userArchivedAt).map((review) => {
         const feature = review.feature && !review.feature.folderGone ? review.feature : null;
         return {
-          targetKey: review.targetKey, createdAt: review.createdAt, main: review.mainThread?.threadId ?? null, threads: linkedThreads(review),
-          ...facts && review.mainThread ? { id: identityIn(facts, reviews, review).id } : {},
+          // With Send to thread off, no thread is a review's main thread to its pages: no Detach, Info row or mark.
+          // It's still among the threads linked to the review, so its Review tab stays.
+          targetKey: review.targetKey, createdAt: review.createdAt, main: knobs.sendToThread ? review.mainThread?.threadId ?? null : null, threads: linkedThreads(review),
+          ...facts && review.mainThread && knobs.sendToThread ? { id: identityIn(facts, reviews, review).id } : {},
           // The branch the review reads in its folder, as reviewThreadChanges finds it (src/feature-review.ts).
           folder: feature ? { environmentId: feature.environmentId, branch: folderBranchOf(feature), paused: !!feature.pausedOn } : null,
         };
