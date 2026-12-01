@@ -162,7 +162,7 @@ function nothingToReview(read: Extract<FeatureDiff, { outcome: "available" }>): 
 }
 
 /** What a read says of its base, as the review keeps it: the base, where the branch left it, where it came from, and why it isn't that base. */
-const readBase = (read: Extract<FeatureDiff, { outcome: "available" }>) => ({ baseRef: read.base, mergeBaseRef: read.mergeBaseRef, baseFrom: read.baseFrom, baseNotice: read.baseNotice });
+const readBase = (read: Extract<FeatureDiff, { outcome: "available" }>) => ({ baseRef: read.base, mergeBaseRef: read.mergeBaseRef, baseFrom: read.baseFrom, baseNotice: read.baseNotice, baseCommits: read.baseCommits ?? undefined });
 
 /**
  * Keep what a read of the folder found as the review's diff, in the caller's block: the patch, its comments moved with

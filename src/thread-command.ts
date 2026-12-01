@@ -1,10 +1,12 @@
 // A review's implementation thread, its main thread, for agents and the page: `bb review thread` shows it, sets it,
 // starts a new one (New implementation agent, with a handoff, or a fork), and detaches it; the review agent's
 // set_main_thread, start_main_thread and send_message do the same in a turn the reviewer started; and the RPCs the
-// page's picker and forms use (mainThreadInfo, detachMainThread, sendMessage, searchThreads).
+// page's picker and forms use (mainThreadInfo, detachMainThread, sendMessage, searchThreads, newThreadPlan).
 import type { PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { detachMainThread, mainThreadLink, sendMessage, setMainThread, startMainThread, toJoinedFolder, type StartOptions } from "./loop";
+import { detachMainThread, freshPlace, mainThreadLink, sendMessage, setMainThread, startMainThread, toJoinedFolder, type StartOptions } from "./loop";
+import { fixerPlace } from "./own-pr";
+import { usesFixer } from "../lib/fixer";
 import { assistantReview, mergedAway } from "./draft-comments";
 import { draftsOut } from "./fix-tally";
 import { commentsOut, reported } from "../lib/fixes";
@@ -216,18 +218,41 @@ export function register(deps: ServeDeps) {
       }
     },
     async searchThreads({ query, includeArchived = false, allProjects = false, targetKey }) {
-      const projectId = targetKey ? (await store.getReview(targetKey))?.projectId : undefined;
+      const review = targetKey ? await store.getReview(targetKey) : null;
+      const projectId = review?.projectId;
       const [machines, projects] = await Promise.all([listMachines(bb).catch(() => []), bb.sdk.projects.list({ includePersonal: true }).catch(() => [])]);
       const hidden = new Set([...(await store.listAssistantThreads()).map((agent) => agent.threadId), ...(await store.listGenerationWorkers()).map((writer) => writer.workerId)]);
-      type Row = { id: string; title: string | null; titleFallback: string | null; projectId: string; environmentPath?: string | null; environmentHostId?: string | null; status: string; archivedAt: number | null; visibility?: string };
+      type Row = { id: string; title: string | null; titleFallback: string | null; projectId: string; environmentId?: string | null; environmentPath?: string | null; environmentHostId?: string | null; environmentBranchName?: string | null; status: string; archivedAt: number | null; deletedAt?: number | null; visibility?: string };
       let rows: Row[];
-      if (query.trim()) {
-        const found = await bb.sdk.threads.search({ query: query.trim() });
+      const text = query.trim();
+      if (text) {
+        const found = await bb.sdk.threads.search({ query: text });
         rows = [...found.active.results, ...includeArchived ? found.archived.results : []].map((result) => result.thread as Row);
       } else {
         rows = [...await bb.sdk.threads.list({ limit: 50, ...projectId && !allProjects ? { projectId } : {} }) as Row[], ...includeArchived ? await bb.sdk.threads.list({ limit: 50, archived: true, ...projectId && !allProjects ? { projectId } : {} }) as Row[] : []];
       }
-      const threads = [...new Map(rows.filter((row) => row.visibility !== "hidden" && !hidden.has(row.id) && (allProjects || !projectId || row.projectId === projectId)).map((row) => [row.id, row])).values()];
+      // The threads the review records, its main thread and those before it, whatever project they're in now: a review
+      // that moved project still lists them. A query keeps those whose title has it.
+      const linked = new Map<string, "main" | "before">();
+      if (review?.mainThread) linked.set(review.mainThread.threadId, "main");
+      for (const before of [...review?.implementers ?? []].reverse()) if (!linked.has(before.threadId)) linked.set(before.threadId, "before");
+      const recorded: Row[] = [];
+      for (const id of linked.keys()) {
+        let thread = rows.find((row) => row.id === id) ?? await bb.sdk.threads.get({ threadId: id }).then((found) => found as unknown as Row, () => null);
+        // A thread read on its own names its folder, not its machine.
+        if (thread?.environmentId && thread.environmentHostId === undefined) {
+          const env = await (async () => bb.sdk.environments.get({ environmentId: thread!.environmentId! }))().catch(() => null);
+          thread = { ...thread, environmentHostId: env?.hostId ?? null, environmentPath: thread.environmentPath ?? env?.path ?? null };
+        }
+        if (!thread || thread.deletedAt || (thread.archivedAt && !includeArchived && linked.get(id) !== "main")) continue;
+        const title = thread.title ?? thread.titleFallback ?? "";
+        if (text && !title.toLowerCase().includes(text.toLowerCase()) && !rows.some((row) => row.id === id)) continue;
+        recorded.push(thread);
+      }
+      const branch = review?.feature?.branch ?? review?.head ?? null;
+      const here = (row: Row) => !!review && (!!review.feature && !review.feature.folderGone && row.environmentId === review.feature.environmentId || !!branch && row.environmentBranchName === branch);
+      const listed = rows.filter((row) => !row.deletedAt && row.visibility !== "hidden" && !hidden.has(row.id) && (allProjects || !projectId || row.projectId === projectId));
+      const threads = [...new Map([...recorded, ...listed].map((row) => [row.id, row])).values()];
       return {
         threads: threads.slice(0, 50).map((row) => ({
           id: row.id, title: row.title ?? row.titleFallback ?? null,
@@ -235,7 +260,41 @@ export function register(deps: ServeDeps) {
           folder: row.environmentPath ? homeShort(row.environmentPath) : null,
           machine: machines.find((machine) => machine.hostId === row.environmentHostId)?.name ?? null,
           status: row.status, archived: !!row.archivedAt,
+          ...review ? { linked: linked.get(row.id) ?? null, here: here(row) } : {},
         })),
+      };
+    },
+    async newThreadPlan({ targetKey }) {
+      const review = await store.getReview(targetKey);
+      if (!review) throw new Error("This review no longer exists.");
+      const place = freshPlace(review);
+      const fixer = usesFixer(review);
+      let hostId: string | null = review.feature && !fixer ? review.feature.hostId : null;
+      let machine: string | null = review.feature && !fixer ? review.feature.machine : null;
+      let where = place.said;
+      let problem: string | null = null;
+      if (fixer) {
+        try {
+          const found = await fixerPlace(bb, store, review);
+          if (found) ({ hostId, machine, said: where } = found);
+          else problem = "The PR’s head commit isn’t known yet. Try again in a moment.";
+        } catch (failure) { problem = error(failure); }
+      }
+      const { implementationAgent } = (await store.getPreferences()).preferences;
+      const defaults = implementationAgent ?? (review.projectId ? await bb.sdk.projects.defaultExecutionOptions({ projectId: review.projectId }).catch(() => null) : null);
+      const main = review.mainThread;
+      const oldTitle = main ? await bb.sdk.threads.get({ threadId: main.threadId }).then((thread) => thread.title ?? thread.titleFallback ?? null, () => null) : null;
+      const open = (await store.getDraft(targetKey)).comments.filter((comment) => (!comment.state || comment.state === "open") && comment.file).length;
+      const own = await isOwnChange(review).catch(() => false);
+      const pr = review.kind === "pr" && review.number ? `PR #${review.number}${review.repo ? ` in ${review.repo}` : ""}` : null;
+      const brief = pr
+        ? `Take over ${pr}${review.title ? `, “${review.title}”` : ""}: read the PR, its description and any ticket it links, and come up to speed. Then wait for my comments.`
+        : "Work on this review’s changes: read what’s changed so far, and come up to speed. Then wait for my comments.";
+      return {
+        brief, where, hostId, machine, chooseMachine: fixer, problem,
+        agent: defaults ? { providerId: defaults.providerId, model: defaults.model, reasoningLevel: defaults.reasoningLevel } : null,
+        openComments: open, letPush: !!review.letPush, theirs: !own && !toJoinedFolder(review) ? theirPr(review) : null,
+        old: main ? { threadId: main.threadId, title: oldTitle } : null,
       };
     },
   } satisfies Partial<RpcHandlers>;

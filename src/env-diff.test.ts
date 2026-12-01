@@ -172,7 +172,8 @@ test("a base you chose that's gone, as a parent squash-merged and deleted, falls
   const LAST = "ab".repeat(20);
   const folder: Folder = { files: [{ path: "a.ts" }], gone: ["origin/feat/parent"], refs: { main: { ahead: 5 }, "origin/main": { ahead: 3 }, [LAST]: { ahead: 1 } } };
   const diff = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, chosenBase: "origin/feat/parent", baseRef: "origin/feat/parent", mergeBaseRef: LAST }));
-  expect(diff).toMatchObject({ base: "origin/feat/parent", mergeBaseRef: LAST, baseFrom: "chosen" });
+  // Its commits since the base are read once here, for the page's base chip, which reads no git.
+  expect(diff).toMatchObject({ base: "origin/feat/parent", mergeBaseRef: LAST, baseFrom: "chosen", baseCommits: 1 });
   expect(diff.baseNotice).toMatch(/^origin\/feat\/parent is gone from the folder, merged or deleted, so the diff is against abababa/);
   // An automatic base that's gone does the same, rather than fall back to main and show the parent's commits.
   const auto = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, baseRef: "origin/feat/parent", mergeBaseRef: LAST }));

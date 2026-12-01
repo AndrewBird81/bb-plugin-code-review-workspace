@@ -266,3 +266,32 @@ test("bb review thread --json says null for a state BB couldn't give, and for wh
   s.harness.inspection.sdk.stub("threads.get" as any, (async () => { throw new Error("HTTP 503: BB is restarting"); }) as any);
   expect(JSON.parse((await s.cli([KEY, "--json"])).stdout!)).toMatchObject({ mainThreadId: "coder", state: null, setBy: null });
 });
+
+test("the page's picker lists the threads the review records first, whatever their project, then marks those in its folder or on its branch", async () => {
+  const s = setup("direct", { coder: { title: "Coder" }, orch: { title: "Orchestrator" }, old: { title: "Old", archivedAt: 5 } });
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: "env1", origin: "adopted", since: 1 }, implementers: [{ threadId: "orch", environmentId: null, origin: "adopted", since: 0, until: 1 }],
+    feature: { environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/repo", branch: "feature", baseRef: "main", repo: null } });
+  const row = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, titleFallback: null, projectId: "p1", environmentId: null, environmentHostId: "host_max", environmentBranchName: null, status: "idle", archivedAt: null, deletedAt: null, ...over });
+  const stub = (s.harness as any).sdk.stub;
+  stub("threads.list", async () => [row("same-folder", { environmentId: "env1" }), row("on-branch", { environmentBranchName: "feature" }), row("elsewhere")]);
+  stub("projects.list", async () => [{ id: "p1", name: "api" }]);
+  const { threads } = await s.module.handlers.searchThreads({ query: "", targetKey: KEY } as any);
+  expect(threads.map((thread: any) => [thread.id, thread.linked, thread.here, thread.machine])).toEqual([
+    // The review's own threads, though the list didn't have them (another project): main, then before.
+    ["coder", "main", false, null], ["orch", "before", false, null],
+    ["same-folder", null, true, "MaxBook"], ["on-branch", null, true, "MaxBook"], ["elsewhere", null, false, "MaxBook"],
+  ]);
+  // A query keeps the recorded ones whose title has it.
+  stub("threads.search", async () => ({ active: { results: [] }, archived: { results: [] } }));
+  expect((await s.module.handlers.searchThreads({ query: "orch", targetKey: KEY } as any)).threads.map((thread: any) => thread.id)).toEqual(["orch"]);
+});
+
+test("the page's New thread form is seeded from the review: a default brief, where it goes, the Implementation agent or the project's defaults, the open comments, and the thread it takes over from", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, letPush: true });
+  const plan = await s.module.handlers.newThreadPlan({ targetKey: KEY } as any);
+  expect(plan).toMatchObject({
+    brief: expect.stringMatching(/^Work on this review’s changes/), where: "in the review’s project", chooseMachine: false, problem: null,
+    agent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low" }, openComments: 1, letPush: true, old: { threadId: "coder", title: "Coder" },
+  });
+});

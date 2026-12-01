@@ -485,7 +485,7 @@ export const rpcContract = defineRpcContract({
    */
   push: {
     input: z.object({ targetKey: z.string(), force: z.boolean().optional(), thenOpenPr: z.boolean().optional(), sha: z.string().regex(/^[0-9a-f]{40}$/).optional(), at: z.number().optional() }).strict(),
-    output: z.object({ ok: z.boolean(), error: z.string().optional(), warning: z.string().optional(), note: z.string().optional(), delivery: z.enum(["sent", "queued"]).optional() }),
+    output: z.object({ ok: z.boolean(), error: z.string().optional(), warning: z.string().optional(), note: z.string().optional(), delivery: z.enum(["sent", "queued"]).optional(), noThread: z.boolean().optional() }),
   },
   /** Clear the review's Push: Got it to what it says, or Cancel while it waits. Nothing is told to the main thread. */
   dismissPush: { input: targetKey, output: z.object({ ok: z.boolean(), error: z.string().optional() }) },
@@ -551,7 +551,28 @@ export const rpcContract = defineRpcContract({
       threads: z.array(z.object({
         id: z.string(), title: z.string().nullable(), project: z.string().nullable(), projectId: z.string(), folder: z.string().nullable(),
         machine: z.string().nullable(), status: z.string(), archived: z.boolean(),
+        /** With targetKey: the review's main thread ("main") or one before it ("before"), whatever its project; else null. */
+        linked: z.enum(["main", "before"]).nullable().optional(),
+        /** With targetKey: it works in the review's folder, or on its branch. */
+        here: z.boolean().optional(),
       })),
+    }),
+  },
+  /**
+   * What the page's New thread form shows before it starts one (setMainThread fresh): the brief it's seeded with, where
+   * the thread goes (`where`, read-only), the machine, and whether you choose it (a PR with no folder: a new worktree at
+   * its head); the Implementation agent, else the project's defaults; the open comments; Let it push; on someone else's
+   * PR, the warning; and the main thread it would take over from, which fork forks.
+   */
+  newThreadPlan: {
+    input: targetKey,
+    output: z.object({
+      brief: z.string(), where: z.string(), hostId: z.string().nullable(), machine: z.string().nullable(), chooseMachine: z.boolean(),
+      agent: z.object({ providerId: z.string(), model: z.string(), reasoningLevel: z.string() }).nullable(),
+      openComments: z.number().int().min(0), letPush: z.boolean(), theirs: z.string().nullable(),
+      old: z.object({ threadId: z.string(), title: z.string().nullable() }).nullable(),
+      /** Why a thread can't start now, as no machine known; null when it can. */
+      problem: z.string().nullable(),
     }),
   },
   /**
@@ -654,6 +675,8 @@ export const rpcContract = defineRpcContract({
       reviewChangesLine: z.boolean(),
       reviews: z.array(z.object({
         targetKey: z.string(), createdAt: z.number(), main: z.string().nullable(), threads: z.array(z.string()),
+        /** Its id as its pages lead with it, api#4512, for a thread that's its main thread to name it. */
+        id: z.string().optional(),
         folder: z.object({ environmentId: z.string(), branch: z.string(), paused: z.boolean() }).nullable(),
       })),
       agents: z.array(z.string()),

@@ -95,6 +95,7 @@ test("the plugin registers the same RPC methods, tools, CLI subcommands, listene
       "moveToSummary",
       "needsReviewSection",
       "newConversation",
+      "newThreadPlan",
       "noteInserted",
       "openPr",
       "pinReview",

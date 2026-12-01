@@ -104,7 +104,7 @@ interface Fresh { environment: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]
  * Where a fresh thread for the review starts: in its folder; with the folder removed, always in a new worktree made from
  * the branch the review reads, which has the work committed there; else in its project.
  */
-function freshPlace(review: ReviewMeta): Fresh {
+export function freshPlace(review: ReviewMeta): Fresh {
   const feature = review.feature;
   if (feature?.folderGone) {
     const from = feature.workBranch ?? feature.branch;
