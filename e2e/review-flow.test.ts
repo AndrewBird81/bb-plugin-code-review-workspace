@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { skipBbSetup } from "./bb-setup";
 import { chromium, type Page } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -49,6 +50,7 @@ test.skipIf(!process.env.BB_E2E_URL)("fullscreen verdict → submitted → reloa
   await store.saveReviewerNotes(key, "Private: verify the staged rollout.", 0);
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -298,12 +300,14 @@ test.skipIf(!process.env.BB_E2E_URL)("Send 3 → reports → Resolve 2 / Reopen 
   const store = queueStore(createStore(bb));
   const key = "e2e-loop";
   await store.saveReview({ targetKey: key, kind: "ref", gitRef: "main...retry-uploads", title: "Retry uploads", status: "ready", createdAt: Date.now(), projectId: "test-project" });
-  await store.setLifecycle(key, { sourceThreadId: "coder", sourceThreadAt: Date.now() });
+  // "coder" is the review's main thread, as the picker sets it: opening a review from it alone doesn't link it.
+  await store.setLifecycle(key, { sourceThreadId: "coder", sourceThreadAt: Date.now(), mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: Date.now(), setBy: "picker" } });
   await store.saveGuide(key, { title: "Retry uploads", intent: "Retry a failed upload.", sections: [{ id: "retry", title: "Retries", overview: "Uploads retry.", diffs: [{ file: "src/upload.ts", description: "Retry" }] }], unplacedFiles: [] } as any);
   await store.savePatch(key, "diff --git a/src/upload.ts b/src/upload.ts\n--- a/src/upload.ts\n+++ b/src/upload.ts\n@@ -0,0 +1,3 @@\n+const tries = 3;\n+const wait = 100;\n+retry(upload, tries, wait);\n");
   for (const line of [1, 2, 3]) await store.upsertDraftComment(key, { file: "src/upload.ts", line, side: "RIGHT", body: `Fix line ${line}.` });
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { skipBbSetup } from "./bb-setup";
 import { chromium, type Page } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -41,11 +42,13 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await store.savePatch(key, `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1,160 @@\n${lines}\n`);
   };
   await seed("e2e-doing", "Add b export", "src/a.ts");
-  await store.setLifecycle("e2e-doing", { sourceThreadId: main, sourceThreadAt: Date.now() });
+  // The thread is the review's main thread: opening a review from a thread no longer links it, so it's set as the picker would.
+  await store.setLifecycle("e2e-doing", { sourceThreadId: main, sourceThreadAt: Date.now(), mainThread: { threadId: main, environmentId: null, origin: "adopted", since: Date.now(), setBy: "picker" } });
   await store.upsertDraftComment("e2e-doing", { file: "src/a.ts", line: 1, side: "RIGHT", body: "Name it for what it counts." });
   await seed("e2e-other", "Retry uploads", "src/upload.ts");
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(15_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
