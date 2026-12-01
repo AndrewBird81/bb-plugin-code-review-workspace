@@ -306,7 +306,7 @@ test("a main thread that's archived shows its conversation with no box to write 
 /** What Watch, on a Send's toast, opened beside the review. */
 const watched = vi.fn();
 /** A draft comment's card in Comments, its row opened, in a review whose main thread is `coder`, with `links`. */
-async function renderCard(rpc: Record<string, unknown>, comment: Record<string, unknown> = {}, links: Partial<ReviewLinks> = {}) {
+async function renderCard(rpc: Record<string, unknown>, comment: Record<string, unknown> = {}, links: Partial<ReviewLinks> = {}, main: unknown = { threadId: "coder", title: "Build snooze", machine: "MaxBook" }) {
   fakeSize(1440, 1000);
   await loadPluginApp(() => import("../app"));
   const { DraftTray } = await import("./draft-tray.test-support");
@@ -314,7 +314,7 @@ async function renderCard(rpc: Record<string, unknown>, comment: Record<string, 
   const draft = { targetKey: "k", verdict: "COMMENT", body: "", comments: [{ file: "src/a.ts", line: 2, side: "RIGHT", body: "Rename this.", ...comment }] };
   updateComments("k", { expanded: "draft:src/a.ts:2:RIGHT" });
   const component = () => <ReviewLinksContext.Provider value={{ status: { posts: false, own: true }, editor: null, ...links }}>
-    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } } as any} workspace={{ mainThread: { threadId: "coder", title: "Build snooze", machine: "MaxBook" }, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
+    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } } as any} workspace={{ mainThread: main as any, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
   </ReviewLinksContext.Provider>;
   const slot = renderSlot({ component }, {}, { rpc: { setReviewPresence: () => ({ ok: true }), getReviewerNotes: () => ({ body: "", revision: 0 }), getDraft: () => ({ draft, stale: [], discussions: [] }), getSourceThread: () => MAIN, ...rpc } as any });
   await slot.findByText("Draft saved");
@@ -416,4 +416,12 @@ test("the main thread's ⋯: New implementation agent hands over, or forks; Send
   fireEvent.click(confirm.getByRole("button", { name: "Detach" }));
   await waitFor(() => expect(detachMainThread).toHaveBeenCalledWith({ targetKey: "br-1" }));
   slot.lifecycle.unmount();
+});
+
+test("with no main thread, a card's Send now… opens the Main thread tab, the picker, rather than send anywhere unchosen", async () => {
+  const sendNow = vi.fn();
+  const card = await renderCard({ sendNow }, {}, {}, null);
+  fireEvent.click(card.getByRole("button", { name: "Send now…" }));
+  expect(watched).toHaveBeenCalledWith("main");
+  expect(sendNow).not.toHaveBeenCalled();
 });

@@ -43,7 +43,8 @@ test("on your own PR, Fix in a new thread starts a thread with the comments you 
   fireEvent.click(picks.getByRole("checkbox", { name: /src\/b\.ts:9/ }));
   fireEvent.click(slot.getByRole("button", { name: "Start thread" }));
   await waitFor(() => expect(startFixThread).toHaveBeenCalledWith({ targetKey: "k", comments: [{ file: "src/a.ts", line: 2, side: "RIGHT" }] }));
-  const started = await within(slot.getByRole("region", { name: "Fix in a new thread" })).findByRole("status");
+  // With Send to thread on, it's the Main thread region, though there's no main thread yet.
+  const started = await within(slot.getByRole("region", { name: "Send to the main thread" })).findByRole("status");
   expect(started.textContent).toBe("Started a thread: Fix review comments: #12 Retry ↗");
   fireEvent.click(within(started).getByRole("button", { name: "Fix review comments: #12 Retry" }));
   expect(slot.inspection.navigateCalls).toContainEqual({ method: "toThread", threadId: "t9" });
@@ -64,10 +65,16 @@ test("a local review offers it too, and a failed start says why in the panel", a
   slot.lifecycle.unmount();
 });
 
-test("someone else's PR with no main thread doesn't offer it, and with no comments chosen it can't start", async () => {
+test("someone else's PR with no main thread offers Send, which opens the picker, and Fix in a new thread; off, neither; with no comments chosen it can't start", async () => {
   const other = await renderTray({}, {});
-  expect(other.queryByRole("button", { name: "Fix in a new thread" })).toBeNull();
+  const region = within(other.getByRole("region", { name: "Send to the main thread" }));
+  expect(region.getByText("No main thread yet: choose the thread working on this, or start one.")).toBeTruthy();
+  fireEvent.click(region.getByRole("button", { name: "Send 2 to main thread…" }));
+  expect(region.getByRole("button", { name: "Fix in a new thread" })).toBeTruthy();
   other.lifecycle.unmount();
+  const off = await renderTray({}, {}, {}, comments, "", { sendToThread: false });
+  expect(off.queryByRole("region", { name: "Send to the main thread" })).toBeNull();
+  off.lifecycle.unmount();
   const own = await renderTray({}, { ownPr: true });
   fireEvent.click(own.getByRole("button", { name: "Fix in a new thread" }));
   for (const box of own.getAllByRole("checkbox")) fireEvent.click(box);
@@ -149,7 +156,7 @@ test("Fix in a new thread that left out a comment not on GitHub yet says how to 
   const slot = await renderTray({ startFixThread }, { ownPr: true });
   fireEvent.click(slot.getByRole("button", { name: "Fix in a new thread" }));
   fireEvent.click(slot.getByRole("button", { name: "Start thread" }));
-  expect((await within(slot.getByRole("region", { name: "Fix in a new thread" })).findByRole("status")).textContent)
+  expect((await within(slot.getByRole("region", { name: "Send to the main thread" })).findByRole("status")).textContent)
     .toBe("Started a thread: Fixes for web#12 ↗. 1 isn’t on GitHub yet: change Main thread to a thread in its folder to send it.");
   slot.lifecycle.unmount();
   // With Send comments to the main thread off, there's no Change main thread: it says to turn it on.

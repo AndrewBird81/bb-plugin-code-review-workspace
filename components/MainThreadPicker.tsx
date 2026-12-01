@@ -49,8 +49,7 @@ function useThreads(targetKey: string, query: string, scope: { allProjects?: boo
       rpc.call("searchThreads", { query: query.trim(), targetKey, ...scope }).then(({ threads }) => { if (current) setFound({ for: key, threads }); }, () => { if (current) setFound({ for: key, threads: [] }); });
     }, query.trim() ? 250 : 0);
     return () => { current = false; clearTimeout(timer); };
-    // The scope is in the key.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The scope and query are in the key.
   }, [rpc, key]);
   return key && found?.for === key ? found.threads : null;
 }

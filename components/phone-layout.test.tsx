@@ -286,7 +286,7 @@ test("a wide screen's band links to All reviews and the Overview, then names the
   expect(crumbs.getByText("Chapter 1 of 1: Parsing, 0 of 1 files viewed")).toBeTruthy();
   const controls = within(band(slot)).getAllByRole("button").map(b => b.getAttribute("aria-label"));
   // The docked chapters list has the toggle in its own head, so the bar starts with the breadcrumb links.
-  expect(controls).toEqual(["All reviews", "pr-42", "Comments", "Agent", "Finish review: Comment, 0 comments", "Review actions"]);
+  expect(controls).toEqual(["All reviews", "pr-42", "Comments", "Agent", "Main thread", "Finish review: Comment, 0 comments", "Review actions"]);
   expect(slot.getByRole("navigation", { name: "Chapters" })).toBeTruthy();
   expect(slot.getByRole("button", { name: "Hide chapter overview" })).toBeTruthy();
   expect(slot.getByRole("complementary", { name: "Comments and Finish review" })).toBeTruthy();
