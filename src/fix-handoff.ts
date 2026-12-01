@@ -11,7 +11,7 @@ import type { AsyncStore } from "./store-queue";
 import { inlineCode, untrusted } from "./untrusted";
 import { reviewIdentity, threadLine, type ReviewPlace } from "../lib/review-identity";
 import { yoursByFolder } from "../lib/fixer";
-import { placeFacts, remoteRepo, reviewPlaces, settleProject } from "./review-places";
+import { placeFacts, remoteRepo, reviewPlaces } from "./review-places";
 
 /** A review with where its code is (src/review-places.ts), as its messages name it. */
 export type Placed = ReviewMeta & { place?: ReviewPlace | null };
@@ -199,11 +199,6 @@ export async function implementationExecution(bb: BbPluginApi, store: AsyncStore
   return { spawn: spawnExecution(chosen), execution: record(chosen), ...hostId ? { hostId } : {} };
 }
 
-/** What a thread the plugin starts to fix comments runs on: Settings' Implementation agent, or else the project's defaults. */
-export async function fixerExecution(bb: BbPluginApi, store: AsyncStore, projectId: string) {
-  return (await implementationExecution(bb, store, projectId)).spawn;
-}
-
 /**
  * `environment` on machine `hostId`: a new worktree's on that machine; the project's default place, a new worktree of
  * its default branch there. A folder that's there already stays where it is.
@@ -228,45 +223,3 @@ export const theirPr = (review: ReviewMeta) => `This is ${review.author ? `@${re
 export const onlyLocal = (kept: number, not: "sent" | "started", sendOn = true) => `Not ${not}: ${kept === 1
   ? `it isn’t on GitHub yet. ${sendOn ? "Change Main thread to a thread in its folder to send it." : "It stays in the draft: turn on Send comments to the main thread in Settings to send it to a thread in its folder."}`
   : `they aren’t on GitHub yet. ${sendOn ? "Change Main thread to a thread in their folder to send them." : "They stay in the draft: turn on Send comments to the main thread in Settings to send them to a thread in their folder."}`}`;
-
-/**
- * Start a visible thread in the review's project that fixes the draft comments at `picked`, on the
- * review agent's execution or else the project's. On someone else's PR it warns first, and `force` starts it. A comment
- * not on GitHub yet stays out, as the thread checks out the PR's head, which hasn't its line (`keptLocal`). The draft
- * stays as it is.
- */
-export async function startFixThread(bb: BbPluginApi, store: AsyncStore, targetKey: string, picked: readonly CommentLocation[], force = false): Promise<{ ok: true; threadId: string; title: string; keptLocal?: number } | { ok: false; warning: string; offers: ["anyway"] }> {
-  // A thread it starts starts in the PR's repo's project.
-  await settleProject(bb, store, targetKey);
-  const review = await store.getReview(targetKey);
-  if (!review) throw new Error("This review no longer exists.");
-  if (!force && !(await isOwnChange(review))) return { ok: false, warning: `${theirPr(review)} Start a thread to fix it anyway?`, offers: ["anyway"] };
-  if (!review.projectId) throw new Error("This review has no associated project; re-run `bb review` inside a project.");
-  // What the message says, read in one turn.
-  const { chosen, patch, stale, preExistingFindings, sendOn, guideTitle } = await store.exclusive(async (tx) => {
-    const { preferences } = await tx.getPreferences();
-    return {
-      chosen: (await tx.getDraft(targetKey)).comments.filter((comment) => picked.some((at) => sameLocation(at, comment))),
-      patch: await tx.patch(targetKey), stale: await tx.staleDraftComments(targetKey),
-      preExistingFindings: preferences.knobs.preExistingFindings, sendOn: preferences.knobs.sendToThread, guideTitle: (await tx.getGuide(targetKey))?.title,
-    };
-  });
-  const comments = chosen.filter((comment) => !isLocal(comment));
-  const keptLocal = chosen.length - comments.length;
-  if (!comments.length) throw new Error(keptLocal ? onlyLocal(keptLocal, "started", sendOn) : "Those comments are no longer in the draft.");
-  const execution = await fixerExecution(bb, store, review.projectId);
-  const shown = await placed(bb, store, review);
-  // Its message names the PR by its title.
-  const title = fixerTitle(shown, guideTitle);
-  try {
-    const thread = await bb.sdk.threads.spawn({
-      projectId: review.projectId, environment: { type: "project-default" },
-      prompt: fixMessage(shown, comments, patch, stale, preExistingFindings),
-      title,
-      ...execution,
-    });
-    return { ok: true, threadId: thread.id, title, ...keptLocal ? { keptLocal } : {} };
-  } catch (error) {
-    throw new Error(`Couldn’t start the thread: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}

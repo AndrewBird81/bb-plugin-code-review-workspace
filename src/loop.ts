@@ -310,7 +310,8 @@ async function go(deps: Deps, review: Placed, routed: Route, text: string, { set
     if (!review.projectId) throw new Error("This review has no project to start a thread in; re-run `bb review` inside a project.");
     // The Implementation agent, or the call's own choice, never the review agent's.
     const execution = await implementationExecution(bb, store, review.projectId, choice);
-    const title = fixerTitle(review);
+    // Named as you named the review, else by its guide's title.
+    const title = fixerTitle(review, (await store.getGuide(review.targetKey))?.title);
     // A fixer has no parent thread, so it notifies as yours do, and nothing ends it but you.
     const environment = onMachine("fixer" in routed ? routed.fixer.environment : routed.fresh.environment, execution.hostId);
     try {
@@ -714,6 +715,33 @@ async function forkInPlace(deps: Deps, review: Placed, sourceThreadId: string, s
   } catch (failure) {
     throw new Error(`Forked ${sourceTitle ?? "the main thread"} as ${threadTitle(thread) ?? title}, now the main thread, but couldn’t send it its brief: ${error(failure)}. Send it with \`bb thread tell ${thread.id}\`.`);
   }
+}
+
+/**
+ * Fix in a new thread: the draft comments at `picked` go to a new thread as a Send, each with an id it reports on, and
+ * it becomes the review's main thread, the one before kept as an implementer. It starts where a fresh thread goes, on
+ * the Implementation agent. On someone else's PR it warns first, and `force` starts it. A comment not on GitHub yet
+ * stays out (`keptLocal`), as a thread at the PR's head hasn't its line. The draft is otherwise as it was.
+ */
+export async function startFixThread(deps: Deps, targetKey: string, picked: readonly CommentLocation[], force = false): Promise<{ ok: true; threadId: string; title: string; keptLocal?: number } | { ok: false; warning: string; offers: ["anyway"] }> {
+  const { bb, store } = deps;
+  await settleProject(bb, store, targetKey);
+  const review = await store.getReview(targetKey);
+  if (!review) throw new Error("This review no longer exists.");
+  if (!force && !(await isOwnChange(review))) return { ok: false, warning: `${theirPr(review)} Start a thread to fix it anyway?`, offers: ["anyway"] };
+  if (!review.projectId) throw new Error("This review has no associated project; re-run `bb review` inside a project.");
+  const { chosen, sendOn, guideTitle } = await store.exclusive(async (tx) => ({
+    chosen: (await tx.getDraft(targetKey)).comments.filter((comment) => picked.some((at) => sameLocation(at, comment))),
+    sendOn: (await tx.getPreferences()).preferences.knobs.sendToThread, guideTitle: (await tx.getGuide(targetKey))?.title,
+  }));
+  const comments = chosen.filter((comment) => !isLocal(comment));
+  const keptLocal = chosen.length - comments.length;
+  if (!comments.length) throw new Error(keptLocal ? onlyLocal(keptLocal, "started", sendOn) : "Those comments are no longer in the draft.");
+  const sent = await send(deps, targetKey, comments, { force: true, startNew: true, setBy: "picker" });
+  if (!sent.ok) return { ok: false, warning: sent.warning, offers: ["anyway"] };
+  // Its title names the review as you named it.
+  const title = sent.title ?? fixerTitle(await placed(bb, store, review), guideTitle);
+  return { ok: true, threadId: sent.threadId, title, ...keptLocal ? { keptLocal } : {} };
 }
 
 /** A message that didn't go: why, and with `offers`, what the same call with force does. */
