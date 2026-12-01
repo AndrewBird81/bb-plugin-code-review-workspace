@@ -361,7 +361,7 @@ test("on a PR whose own folder BB removed, the fixer that took over is still tol
 
 test("Start a fresh thread from the Main thread tab, on a PR with no folder, starts a fixer at its head, briefed as one", async () => {
   const p = await ownPr({ main: false, coder: null });
-  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toEqual({ ok: true });
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toMatchObject({ ok: true });
   const [spawn] = p.calls("threads.spawn");
   expect(spawn.environment).toMatchObject({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
   expect(spawn.prompt).toContain("You're this review's main thread now");

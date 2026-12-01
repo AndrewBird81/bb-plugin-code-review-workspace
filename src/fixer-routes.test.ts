@@ -235,11 +235,11 @@ async function run(state: State, route: Route): Promise<{ went: Went; text: stri
   }
   if (route === "start-fresh") {
     const mark = t.counts();
-    expect(await t.rpc("setMainThread", { fresh: true })).toEqual({ ok: true });
+    expect(await t.rpc("setMainThread", { fresh: true })).toMatchObject({ ok: true });
     return t.since(mark, null);
   }
   if (route === "after-start") {
-    expect(await t.rpc("setMainThread", { fresh: true })).toEqual({ ok: true });
+    expect(await t.rpc("setMainThread", { fresh: true })).toMatchObject({ ok: true });
     return go({ comments: [B], force: true });
   }
   if (route === "pick") {

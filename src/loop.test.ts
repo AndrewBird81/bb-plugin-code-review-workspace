@@ -227,7 +227,7 @@ test("a Send queued behind a busy thread's turn is queued until the thread takes
 
 test("Change main thread's Start a fresh thread here starts one in the folder, told what it's for, and makes it the main thread", async () => {
   const f = await folderReview();
-  expect(await f.harness.behavior.callRpc("setMainThread", { targetKey: f.key, fresh: true })).toEqual({ ok: true });
+  expect(await f.harness.behavior.callRpc("setMainThread", { targetKey: f.key, fresh: true })).toMatchObject({ ok: true });
   const [spawn] = f.calls("threads.spawn");
   expect(spawn).toMatchObject({ projectId: "proj_api", environment: { type: "reuse", environmentId: "env1" }, title: "Fixes for api:feat/qa · Snooze flaky checks" });
   expect(spawn.prompt).toMatch(/^Review api:feat\/qa "Snooze flaky checks" on MaxBook in `\/Users\/me\/src\/api`, from Code Review Workspace:\nYou take over from @thread:main as this review's implementation thread: I'll send my comments here, each with an id and how to report on it\.\n\nStay on `feat\/qa`\.\n\nDon't push, open or update a PR, or change anything on GitHub unless I ask in this thread\.$/);

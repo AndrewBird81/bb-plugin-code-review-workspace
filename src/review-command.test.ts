@@ -354,8 +354,8 @@ test("bb review list lists your reviews in All reviews' order, as text or JSON; 
   // Each with its agent's thread, for bb thread tell; null before it has one.
   await store.setAssistantThread("pr-9", "thr_agent9");
   expect(JSON.parse((await list("--json")).stdout!).reviews).toEqual([
-    { key: "ref-1", id: "repo:feature", title: "main...feature", whoseTurn: "Needs review", turn: "Ready", status: "guide ready", agentThreadId: null },
-    { key: "pr-9", id: "web#9", title: "Retry uploads", whoseTurn: "Archive", turn: "Merged", status: "guide building", url: "https://github.com/acme/web/pull/9", agentThreadId: "thr_agent9" },
+    { key: "ref-1", id: "repo:feature", title: "main...feature", whoseTurn: "Needs review", turn: "Ready", status: "guide ready", agentThreadId: null, mainThreadId: null },
+    { key: "pr-9", id: "web#9", title: "Retry uploads", whoseTurn: "Archive", turn: "Merged", status: "guide building", url: "https://github.com/acme/web/pull/9", agentThreadId: "thr_agent9", mainThreadId: null },
   ]);
   expect(await list("--all")).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("usage: bb review list [--json]") });
   await store.setAssistantThread("ref-1", "assistant-1");
