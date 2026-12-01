@@ -82,7 +82,8 @@ test("⋯ groups navigation and display before guide actions, then settings; Fin
   const menu = within(find.parentElement!);
   const names = menu.getAllByRole("button").map(b => b.getAttribute("aria-label") ?? b.textContent);
   expect(menu.queryByRole("button", { name: "All reviews" })).toBeNull();
-  expect(names.slice(0, 4)).toEqual(["Find in review/", "Fold comments in codei", "Diff options", "Rebuild guide"]);
+  // With Send to thread on and no main thread, Choose main thread… opens its tab, the picker.
+  expect(names.slice(0, 5)).toEqual(["Find in review/", "Choose main thread…", "Fold comments in codei", "Diff options", "Rebuild guide"]);
   expect(menu.getByRole("button", { name: "Rename…" })).toBeTruthy();
   expect(menu.getByRole("button", { name: "Snooze" })).toBeTruthy();
   expect(menu.getByRole("button", { name: "Move to section" })).toBeTruthy();

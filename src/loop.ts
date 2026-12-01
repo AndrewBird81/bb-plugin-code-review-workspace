@@ -104,7 +104,7 @@ interface Fresh { environment: Parameters<BbPluginApi["sdk"]["threads"]["spawn"]
  * Where a fresh thread for the review starts: in its folder; with the folder removed, always in a new worktree made from
  * the branch the review reads, which has the work committed there; else in its project.
  */
-function freshPlace(review: ReviewMeta): Fresh {
+export function freshPlace(review: ReviewMeta): Fresh {
   const feature = review.feature;
   if (feature?.folderGone) {
     const from = feature.workBranch ?? feature.branch;
@@ -598,7 +598,7 @@ export async function detachMainThread(deps: Deps, targetKey: string): Promise<{
 }
 
 /** What starting an implementation thread may say and choose: its brief, its agent, a fork of the thread before, and the open comments. */
-export interface StartOptions { brief?: string; choice?: ExecutionChoice; fork?: boolean; withOpenComments?: boolean; setBy?: NonNullable<MainThread["setBy"]>; from?: WordsFrom }
+export interface StartOptions { brief?: string; choice?: ExecutionChoice; fork?: boolean; withOpenComments?: boolean; setBy?: NonNullable<MainThread["setBy"]>; from?: WordsFrom; /** Let it push for this start, over the review's. */ letPush?: boolean }
 
 /** Whose words a brief or message is: the reviewer's own, typed in the page or a command, or the review agent's. */
 export type WordsFrom = "reviewer" | "agent";
@@ -649,7 +649,7 @@ export async function startMainThread(deps: Deps, targetKey: string, options: St
   const placedNow = await placed(bb, store, review);
   const moved = fresh.from ? newWorktree(placedNow, fresh.from) : null;
   const shown = moved?.shown ?? placedNow;
-  const letPush = review.letPush ?? false;
+  const letPush = options.letPush ?? review.letPush ?? false;
   const told = old
     ? `You take over from @thread:${old.threadId} as this review's implementation thread: I'll send my comments here, each with an id and how to report on it.`
     : "You're this review's main thread now: I'll send my comments here, each with an id and how to report on it.";
@@ -668,7 +668,7 @@ export async function startMainThread(deps: Deps, targetKey: string, options: St
       const open = (await store.getDraft(targetKey)).comments.filter((comment) => (!comment.state || comment.state === "open") && comment.file);
       if (!open.length) return { ok: false, error: "The draft has no open comments to send. Leave out --with-open-comments." };
       if (fork) return { ok: false, error: "--fork and --with-open-comments don't go together: fork it, then Send the comments to it." };
-      const sent = await send(deps, targetKey, open, { message: [told, ...handoff].join("\n\n"), force: true, startNew: true, setBy, choice });
+      const sent = await send(deps, targetKey, open, { message: [told, ...handoff].join("\n\n"), force: true, startNew: true, setBy, choice, letPush });
       if (!sent.ok) return { ok: false, error: sent.warning };
       ids = sent.ids;
       const now = await store.getReview(targetKey);
@@ -894,9 +894,9 @@ export function register(deps: ServeDeps) {
     async setMainThread(input) {
       if (!await sendOn()) return { ok: false, error: off };
       if (!("fresh" in input)) return setMainThread(deps, input.targetKey, input.threadId);
-      const { targetKey, brief, machine, provider, model, effort, fork, withOpenComments } = input;
+      const { targetKey, brief, machine, provider, model, effort, fork, withOpenComments, letPush } = input;
       const choice: ExecutionChoice = { ...machine ? { hostId: machine } : {}, ...provider ? { providerId: provider } : {}, ...model ? { model } : {}, ...effort ? { reasoningLevel: effort } : {} };
-      const started = await startMainThread(deps, targetKey, { ...brief ? { brief } : {}, choice, fork, withOpenComments, setBy: "picker" });
+      const started = await startMainThread(deps, targetKey, { ...brief ? { brief } : {}, choice, fork, withOpenComments, setBy: "picker", ...letPush === undefined ? {} : { letPush } });
       return started.ok ? { ok: true, threadId: started.threadId } : started;
     },
   } satisfies Partial<RpcHandlers>;

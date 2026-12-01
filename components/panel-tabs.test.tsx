@@ -33,7 +33,7 @@ test("a review's page has Review agent and Main thread in BB's side panel, flush
   ]);
 });
 
-test("Review agent shows beside a review, not All reviews or Settings; Main thread beside a review with one, and while its page loads, not for Not pushed yet, a page of the review", async () => {
+test("Review agent shows beside a review, not All reviews or Settings; Main thread beside any review while Send to thread is on, with a main thread or not, and while its page loads", async () => {
   const app = await loadPluginApp(() => import("../app"));
   const visible = (id: string, subPath: string) => {
     const tab = app.tabs.find((registration) => registration.id === id)!;
@@ -49,13 +49,13 @@ test("Review agent shows beside a review, not All reviews or Settings; Main thre
   const untitle = publishReviewTitle("local-a", { id: "api:local-a", name: "A", line: "api:local-a · A" });
   expect(visible("main", "local-a")).toBe("false");
   untitle();
+  // No main thread: the tab is where you choose or start one.
   await publish("local-a");
-  expect(visible("main", "local-a")).toBe("false");
+  expect(visible("main", "local-a")).toBe("true");
   await publish("local-b", { mainThread: { threadId: "coder", title: "Build it", machine: null } });
   expect(visible("main", "local-b")).toBe("true");
-  // Your PR whose main thread works in a folder, with Send to thread off: its Not pushed yet is a page of the review,
-  // and there's no thread to show.
-  await publish("pr-c", { review: { targetKey: "pr-c", kind: "pr", mainThread: { threadId: "fixer", environmentId: "env1", origin: "fresh", since: 1 } } });
+  // With Send to thread off there's no thread to show, even on your PR whose main thread works in a folder.
+  await publish("pr-c", { sendToThread: false, review: { targetKey: "pr-c", kind: "pr", mainThread: { threadId: "fixer", environmentId: "env1", origin: "fresh", since: 1 } } });
   expect(visible("main", "pr-c")).toBe("false");
 });
 

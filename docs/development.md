@@ -43,6 +43,9 @@ docker rm -f crw-test-pg
 
 Use Node 24, matching the installed SQLite native module. The rehearsal used npm's `bb-app@0.49.0`: start it with `HOME='<FRESH_TEST_HOME>' npx --yes --package=bb-app@0.49.0 bb-app --data-dir '<TEST_BB_DATA_DIR>' --server-port <TEST_SERVER_PORT> --host-daemon-port <TEST_HOST_DAEMON_PORT>`.
 Keep `BB_SERVER_URL=http://127.0.0.1:<TEST_SERVER_PORT>` explicit on every BB command, using the test install's `bb`, not the live `BB_CLI`.
+- Unset `BB_CLI` and every other `BB_*` thread variable first (in a shell inside a BB thread: `for v in $(env | grep -o '^BB_[A-Z_]*'); do unset "$v"; done`). The test install's `bb` hands itself over to whatever `BB_CLI` names, which is your live BB. Then set `BB_SERVER_URL` and, for commands that need the machine (`bb thread spawn`), `BB_HOST_DAEMON_PORT=<TEST_HOST_DAEMON_PORT>`.
+- A fresh HOME has no browser cache, so every browser test fails with `browserType.launch: Executable doesn't exist`. Point `PLAYWRIGHT_BROWSERS_PATH` at an existing one (`~/Library/Caches/ms-playwright` on macOS, `~/.cache/ms-playwright` on Linux), or run `npx playwright install chromium` under that HOME.
+- A fresh test BB opens on its first-run setup; the tests click its Skip setup whenever it shows (`e2e/bb-setup.ts`).
 Build and reload this plugin in that isolated test BB, then run (4331 below must match `<TEST_SERVER_PORT>`):
 
 ```sh

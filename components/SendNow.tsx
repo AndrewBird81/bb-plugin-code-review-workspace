@@ -7,6 +7,7 @@ import type { rpcContract } from "../src/rpc-contract";
 import type { CommentLocation, DraftComment } from "../src/draft";
 import type { FixerChoice, Offer } from "../src/loop";
 import { cn } from "../lib/utils";
+import { askChangeThread } from "../lib/main-thread";
 import { useWorkspaceFor } from "../lib/workspace-store";
 import { useFill, type MainThreadName } from "../lib/workspace-context";
 import { useFullscreenPortalContainer } from "../lib/portal-scope";
@@ -119,11 +120,24 @@ export const isOpen = (comment: Pick<DraftComment, "state">) => !comment.state |
 
 /**
  * The main thread a comment on `targetKey`'s cards would go to with Send now: while the review has one, with Send to
- * thread on, and the comment is open; else null.
+ * thread on, and the comment is open; "choose" with Send to thread on and no main thread, where Send now opens the
+ * picker; else null.
  */
-export function useSendable(targetKey: string | undefined, comment: Pick<DraftComment, "state">): MainThreadName | null {
-  const mainThread = useWorkspaceFor(targetKey ?? null)?.mainThread ?? null;
-  return targetKey && mainThread && isOpen(comment) ? mainThread : null;
+export function useSendable(targetKey: string | undefined, comment: Pick<DraftComment, "state">): MainThreadName | "choose" | null {
+  const api = useWorkspaceFor(targetKey ?? null);
+  if (!targetKey || !api || !isOpen(comment)) return null;
+  return api.mainThread ?? (api.sendToThread ? "choose" : null);
+}
+
+/** Send now… with no main thread: it opens the Main thread tab, the picker, rather than send anywhere unchosen. */
+export function ChooseToSend({ targetKey, className }: { targetKey: string; className?: string }) {
+  const api = useWorkspaceFor(targetKey);
+  const container = useFullscreenPortalContainer();
+  return <Hint label="No main thread yet: choose or start one" container={container}>
+    <Button variant="ghost" size="sm" className={className} onClick={() => { askChangeThread(targetKey); api?.panel.open("main"); }}>
+      <Icon name="Send" className="size-3.5" aria-hidden />Send now…
+    </Button>
+  </Hint>;
 }
 
 /**

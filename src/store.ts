@@ -320,6 +320,10 @@ export interface FeatureReview {
   baseFrom?: "pr" | "chosen" | "automatic";
   /** Why the last read isn't against the base it names, as when that base is gone from the folder: what it shows instead. Null for none. */
   baseNotice?: string | null;
+  /** The commits the branch has since it left the base, at the last read (src/env-diff.ts); null when bb couldn't say. */
+  baseCommits?: number | null;
+  /** What the last read diffed against when it isn't `baseRef`, as the commit a gone base left: the base chip says it. */
+  baseUsed?: string | null;
   /**
    * The folder was on a detached HEAD, as a jj checkout always is: `branch` is the branch at its HEAD then, else
    * "@detached", the folder itself. The review reads the folder while it's detached, whatever its HEAD.

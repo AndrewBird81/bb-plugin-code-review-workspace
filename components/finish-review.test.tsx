@@ -1122,11 +1122,20 @@ test("Push with nothing to push says so as a note; one that can't start says why
   slot.lifecycle.unmount();
   cleanup();
 
-  const error = "This review has no main thread to commit and push. Choose one in Main thread.";
-  const failing = await renderPush(null, { push: vi.fn(() => ({ ok: false, error })) });
+  const error = "This review has no main thread to commit and push. Choose one, then Push.";
+  const failing = await renderPush(null, { push: vi.fn(() => ({ ok: false, error, noThread: true })) });
   fireEvent.click(within(failing.part()).getByRole("button", { name: "Push" }));
-  expect((await within(failing.part()).findByRole("alert")).textContent).toBe(error);
+  const alert = await within(failing.part()).findByRole("alert");
+  expect(alert.textContent).toBe(`${error}Choose main thread`);
+  // No main thread is something to do, not a dead end: it opens the picker.
+  fireEvent.click(within(alert).getByRole("button", { name: "Choose main thread" }));
+  await waitFor(() => expect(panelTabCalls(failing.slot)).toContain("openTab:main"));
   failing.slot.lifecycle.unmount();
+  cleanup();
+  const other = await renderPush(null, { push: vi.fn(() => ({ ok: false, error: "The folder is gone." })) });
+  fireEvent.click(within(other.part()).getByRole("button", { name: "Push" }));
+  expect((await within(other.part()).findByRole("alert")).textContent).toBe("The folder is gone.");
+  other.slot.lifecycle.unmount();
 });
 
 test("no Push on a PR's review, a folder with no GitHub repo or gone, or with Send to thread off", async () => {

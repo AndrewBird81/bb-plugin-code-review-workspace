@@ -48,7 +48,7 @@ test("Review changes starts the folder's review as bb review does, addressed to 
   const s = await setup();
   expect(await s.call("reviewThreadChanges", { threadId: "sub" })).toEqual({ ok: true, targetKey: key });
   const listed = await s.call("threadLinks", null);
-  expect(listed.reviews).toEqual([{ targetKey: key, createdAt: expect.any(Number), main: "sub", threads: ["sub"], folder: { environmentId: "env1", branch: "feat/qa", paused: false } }]);
+  expect(listed.reviews).toEqual([{ targetKey: key, createdAt: expect.any(Number), main: "sub", threads: ["sub"], id: "api:feat/qa", folder: { environmentId: "env1", branch: "feat/qa", paused: false } }]);
   await expect.poll(() => s.spawns.length).toBe(1);
   const reads = s.calls.length;
   expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: true, targetKey: key });
@@ -90,12 +90,21 @@ test("the index lists each review by its main thread, the threads before it, its
   const listed = await s.call("threadLinks", null);
   expect(listed.reviewChangesLine).toBe(false);
   expect([...listed.reviews].sort((a, b) => a.createdAt - b.createdAt)).toEqual([
-    { targetKey: "br-a", createdAt: 1, main: "fresh", threads: ["fresh", "first", "sent-to"], folder: { environmentId: "env2", branch: "bb/x-thr_9", paused: true } },
-    { targetKey: "pr-b", createdAt: 2, main: "pr-fixer", threads: ["pr-fixer"], folder: null },
+    { targetKey: "br-a", createdAt: 1, main: "fresh", threads: ["fresh", "first", "sent-to"], id: "api:feat/x", folder: { environmentId: "env2", branch: "bb/x-thr_9", paused: true } },
+    { targetKey: "pr-b", createdAt: 2, main: "pr-fixer", threads: ["pr-fixer"], id: "api#4", folder: null },
   ]);
   expect(listed.agents).toEqual(["agent-b"]);
   await s.call("threadReview", { targetKey: "br-a" });
   expect(s.calls).toEqual([]);
+});
+
+test("with Send to thread off, no thread is a review's main thread to its pages, though it stays linked", async () => {
+  const s = await setup();
+  const store = testStore(s.bb);
+  await store.saveReview({ targetKey: "pr-b", kind: "pr", repo: "acme/api", number: 4, status: "ready", createdAt: 2 });
+  await store.setLifecycle("pr-b", { mainThread: { threadId: "pr-fixer", environmentId: null, origin: "fresh", since: 2 } });
+  await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, 0);
+  expect((await s.call("threadLinks", null)).reviews).toEqual([{ targetKey: "pr-b", createdAt: 2, main: null, threads: ["pr-fixer"], folder: null }]);
 });
 
 test("a review as a thread page reads it: its place for its id, and only its open comments counted", async () => {

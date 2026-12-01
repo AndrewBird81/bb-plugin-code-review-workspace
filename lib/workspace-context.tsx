@@ -122,6 +122,8 @@ export interface WorkspaceApi {
    * once the server says; null for none.
    */
   mainThread: MainThreadName | null;
+  /** Send to thread is on (Settings): the Main thread tab, and its picker with no main thread, are there. */
+  sendToThread: boolean;
   /** The review's patch, which the agent quotes selected lines from. */
   patch: string;
   /** The last ask for the agent (askAgent), which the Review agent tab takes once. */

@@ -532,3 +532,43 @@ test("a fixer BB can't start for a missing commit, in the words BB's managed wor
     expect(failed.error, words).toContain("run `git fetch origin pull/12/head` in `~/src/web` on MaxBook");
   }
 });
+
+test("the New thread form's plan for a PR with no folder: a worktree at its head on the machine fixerPlace finds, or the Implementation agent's, chosen there; no machine known is a problem; an unknown head starts in the project", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("hosts.list", async () => [
+    { id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } },
+    { id: "host_air", name: "Air", status: "connected", lifecycle: { phase: "active" } },
+  ]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, hostId: "host_max", machine: "MaxBook", where: "in a new worktree at 1f2e3d4 on MaxBook", problem: null });
+  // The Implementation agent's machine wins, as implementationExecution places the thread: the plan shows it.
+  const { preferences, revision } = await p.store.getPreferences();
+  await p.store.savePreferences({ ...preferences, implementationAgent: { hostId: "host_air", providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto" } }, revision);
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, hostId: "host_air", machine: "Air", where: "in a new worktree at 1f2e3d4 on Air" });
+  await p.store.savePreferences({ ...preferences, implementationAgent: null }, revision + 1);
+  // Its head not known yet: the server starts it where a fresh thread goes, so the form isn't blocked.
+  await p.store.setLifecycle("pr-1", { latestHeadSha: undefined });
+  await p.store.saveReview({ ...(await p.store.getReview("pr-1"))!, headSha: undefined } as any);
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: false, where: "in the review’s project", problem: null });
+});
+
+test("the New thread form's plan with no machine known anywhere says why, and offers no machine to choose", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [{ id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] }]);
+  p.harness.sdk.stub("hosts.list", async () => [{ id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } }]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  const plan = await p.rpc("newThreadPlan", { targetKey: "pr-1" });
+  expect(plan).toMatchObject({ chooseMachine: false, problem: expect.stringContaining("No machine is known for a thread on this PR") });
+});
+
+test("on your PR whose folder a fixer took over, a fresh thread is a new fixer at the PR's head, not one in the folder, and its plan says so", async () => {
+  const p = await ownPr({ over: {
+    feature: { environmentId: "env_old", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/web", branch: "retry-uploads", baseRef: "main", repo: "acme/web", workBranch: "bb/fix" },
+    mainThread: { threadId: "coder", environmentId: "env_fix", origin: "fresh", since: 2, fixer: { sha: SHA, at: 2 } },
+  } });
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, where: "in a new worktree at 1f2e3d4 on MaxBook", hostId: "host_max" });
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true, machine: "host_max" })).toMatchObject({ ok: true, threadId: "fresh" });
+  const [spawn] = p.calls("threads.spawn");
+  expect(spawn.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+});

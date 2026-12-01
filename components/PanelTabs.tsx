@@ -29,15 +29,16 @@ export function useAgentTabVisible({ subPath }: PluginNavPanelProps): boolean {
 }
 
 /**
- * Main thread shows beside a review that has one while Send to thread is on, and while the review's page loads, so a
- * tab BB opens on as it remembers doesn't blink, not once the page shows without a guide.
+ * Main thread shows beside any review while Send to thread is on, with or without a main thread (without one, it's the
+ * picker), and while the review's page loads, so a tab BB opens on as it remembers doesn't blink, not once the page
+ * shows without a guide.
  */
 export function useMainTabVisible({ subPath }: PluginNavPanelProps): boolean {
   const targetKey = reviewOf(subPath);
   const api = useWorkspaceFor(targetKey);
   const shown = !!useReviewTitle(targetKey);
   if (!targetKey) return false;
-  return api ? !!api.mainThread : !shown;
+  return api ? api.sendToThread : !shown;
 }
 
 function Notice({ children }: { children: ReactNode }) {

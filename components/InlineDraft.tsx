@@ -27,7 +27,7 @@ import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { useStatusFacts } from "../lib/review-links";
 import { age } from "./time-ago";
 import { CommentEditorMenu } from "./OpenInEditor";
-import { SendNow, useSendable } from "./SendNow";
+import { ChooseToSend, SendNow, useSendable } from "./SendNow";
 import { FixButtons, FixCheckBadge, FixReport, FixUndo, marksPreExisting, type FixChange } from "./comments/FixTracking";
 
 /** The draft as the diff shows it, under each comment's line. DraftProvider owns the draft and provides this. */
@@ -230,7 +230,7 @@ function CommentView({ comment, draft, discussed, onFold }: { comment: DraftComm
         {draft.setFix && draft.targetKey && <FixButtons targetKey={draft.targetKey} comment={comment} checks={draft.checks} busy={draft.busy} posts={facts.posts && postable(comment, facts.own)} className={action} onFix={draft.setFix} />}
         <Button variant="ghost" size="sm" className={action} {...whileBusy(draft.busy, draft.writing)} onClick={() => { if (!draft.busy && !draft.writing) draft.open(comment); }}>Edit</Button>
         {!discussed && <Button variant="ghost" size="sm" className={cn(action, TONE_TEXT.agent, "hover:text-(--ansi-13)")} {...whileBusy(draft.busy, draft.writing)} onClick={() => { if (!draft.busy && !draft.writing) draft.ask(comment); }}><Icon name="Sparkles" className="size-3.5" aria-hidden />Ask agent</Button>}
-        {sendable && <SendNow targetKey={draft.targetKey!} comment={comment} to={sendable} className={action} onNote={setSendNote} />}
+        {sendable === "choose" ? <ChooseToSend targetKey={draft.targetKey!} className={action} /> : sendable && <SendNow targetKey={draft.targetKey!} comment={comment} to={sendable} className={action} onNote={setSendNote} />}
         {preExisting && state !== "older-diff" && marksPreExisting(comment) && draft.markPreExisting && <Button variant="ghost" size="sm" className={action} {...whileBusy(draft.busy)} onClick={() => { if (!draft.busy) draft.markPreExisting!(comment, comment.introduced !== false); }}>{comment.introduced === false ? "Mark as from this PR" : "Mark as pre-existing"}</Button>}
         <Button variant="ghost" size="sm" className={cn(action, "hover:text-destructive-text")} {...whileBusy(draft.busy)} onClick={() => { if (!draft.busy) draft.remove(comment); }}>Remove</Button>
         <CommentEditorMenu comment={comment} />

@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { skipBbSetup } from "./bb-setup";
 import { chromium, type Page } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -41,11 +42,13 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await store.savePatch(key, `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1,160 @@\n${lines}\n`);
   };
   await seed("e2e-doing", "Add b export", "src/a.ts");
-  await store.setLifecycle("e2e-doing", { sourceThreadId: main, sourceThreadAt: Date.now() });
+  // The thread is the review's main thread: opening a review from a thread no longer links it, so it's set as the picker would.
+  await store.setLifecycle("e2e-doing", { sourceThreadId: main, sourceThreadAt: Date.now(), mainThread: { threadId: main, environmentId: null, origin: "adopted", since: Date.now(), setBy: "picker" } });
   await store.upsertDraftComment("e2e-doing", { file: "src/a.ts", line: 1, side: "RIGHT", body: "Name it for what it counts." });
   await seed("e2e-other", "Retry uploads", "src/upload.ts");
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(15_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -66,13 +69,19 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     } catch (error) { await route.fulfill({ status: 500, json: { ok: false, error: { message: String(error) } } }); }
   });
   const commands = page.getByRole("group", { name: "Review commands" });
+  /** Go to main thread ↗ is in the review's ⋯ since every command went into one bar. */
+  const goToMainThread = async () => {
+    await commands.getByRole("button", { name: "Review actions", exact: true }).click();
+    await page.getByRole("button", { name: "Go to main thread ↗", exact: true }).click();
+  };
   const review = `${base}/plugins/code-review-workspace/review/e2e-doing`;
   try {
     await page.goto(review);
     await hideBbPanel(page);
     await page.getByRole("button", { name: /^Start reading/ }).click();
     // Show beside review: BB's Main thread tab, the thread's own chat, with Main thread ↗.
-    const beside = commands.getByRole("button", { name: "Show main thread beside review", exact: true });
+    // Its name is "Main thread"; "Show main thread beside review" is only its tooltip.
+    const beside = commands.getByRole("button", { name: "Main thread", exact: true });
     await beside.click();
     const tab = page.getByRole("region", { name: "Main thread", exact: true });
     await tab.getByRole("heading", { name: /^Main thread/ }).waitFor();
@@ -88,15 +97,20 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await hideBbPanel(page);
     await beside.click();
     await expect.poll(() => box().innerText()).toContain(reply);
-    // Another review: no main thread, so no Main thread tab; the agent's is the review's own.
+    // Another review: no main thread, so ⋯ has no Go to main thread ↗; the agent's tab is the review's own.
     await page.goto(`${base}/plugins/code-review-workspace/review/e2e-other`);
-    const ask = commands.getByRole("button", { name: "Ask agent", exact: true });
+    const ask = commands.getByRole("button", { name: "Agent", exact: true });
     await ask.waitFor();
     await page.waitForTimeout(1000);
     await page.screenshot({ animations: "disabled", path: `${dir}/other-review-opened.png` });
     if (await ask.getAttribute("aria-pressed") !== "true") await ask.click();
-    await page.getByRole("region", { name: "Review agent", exact: true }).getByText("local:e2e-other").waitFor();
-    expect(await commands.getByRole("button", { name: "Go to main thread", exact: true }).count()).toBe(0);
+    // The tab is this review's: BB's title bar, and the window's, name it; the tab's own header says only "Review agent".
+    await page.getByRole("region", { name: "Review agent", exact: true }).waitFor();
+    await expect.poll(() => page.title()).toContain("local:e2e-other");
+    await commands.getByRole("button", { name: "Review actions", exact: true }).click();
+    await page.getByRole("button", { name: "Choose main thread…", exact: true }).waitFor();
+    expect(await page.getByRole("button", { name: "Go to main thread ↗", exact: true }).count()).toBe(0);
+    await page.keyboard.press("Escape");
     await page.screenshot({ animations: "disabled", path: `${dir}/agent-tab-other-review.png` });
     await hideBbPanel(page);
     // Send now, then Watch: the main thread beside the review, in one click.
@@ -112,16 +126,20 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await page.waitForTimeout(800);
     await page.screenshot({ animations: "disabled", path: `${dir}/watch-main-tab.png` });
     await hideBbPanel(page);
-    // Finish review: its key opens it, and the title bar's button, a local review's too, closes and opens it.
+    // Finish review: its key opens it, ✕ closes it, and the review bar's button, a local review's too, opens it again.
+    // The button doesn't toggle: it's outlined while Finish shows.
     const finish = commands.getByRole("button", { name: /^Finish review/ });
+    const side = page.getByRole("complementary", { name: "Comments and Finish review", exact: true });
+    const finishShown = () => side.getByRole("heading", { name: "Finish review", exact: true }).isVisible().catch(() => false);
     await page.keyboard.press("s");
-    await expect.poll(() => finish.getAttribute("aria-pressed"), { message: "s opens Finish review" }).toBe("true");
+    await expect.poll(finishShown, { message: "s opens Finish review" }).toBe(true);
+    await side.getByRole("button", { name: "Close panel", exact: true }).click();
+    await expect.poll(finishShown, { message: "✕ closes Finish review" }).toBe(false);
     await finish.click();
-    await expect.poll(() => finish.getAttribute("aria-pressed"), { message: "Finish review closes it" }).toBe("false");
-    await finish.click();
+    await expect.poll(finishShown, { message: "Finish review opens it" }).toBe(true);
     // Its Change main thread: the Main thread tab opens with its menu, which stays open as BB focuses the chat box,
     // until a click outside it.
-    await page.getByRole("complementary", { name: "Comments and Finish review", exact: true }).getByRole("button", { name: "Change main thread", exact: true }).click();
+    await side.getByRole("button", { name: "Change main thread", exact: true }).click();
     const changeMenu = page.getByRole("menu", { name: "Change main thread", exact: true });
     await changeMenu.waitFor();
     await page.waitForTimeout(2000);
@@ -129,9 +147,18 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await page.screenshot({ animations: "disabled", path: `${dir}/change-main-thread-menu.png` });
     await tab.locator("[contenteditable=true]").last().click();
     await changeMenu.waitFor({ state: "hidden" });
-    await finish.click();
+    // The main thread's ⋯: New implementation agent… opens the New thread form, seeded by the server; Cancel leaves it.
+    await tab.getByRole("button", { name: "Main thread options", exact: true }).click();
+    await page.getByRole("menu", { name: "Main thread options", exact: true }).getByRole("menuitem", { name: "New implementation agent…" }).click();
+    const form = page.getByRole("dialog", { name: "New implementation agent" });
+    await form.getByRole("textbox", { name: "Brief" }).waitFor();
+    await page.screenshot({ animations: "disabled", path: `${dir}/new-implementation-agent.png` });
+    await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    await form.waitFor({ state: "hidden" });
+    // Finish review closes with its ✕, as the button only opens it.
+    if (await finishShown()) await side.getByRole("button", { name: "Close panel", exact: true }).click();
     await hideBbPanel(page);
-    await commands.getByRole("button", { name: "Ask agent", exact: true }).click();
+    await commands.getByRole("button", { name: "Agent", exact: true }).click();
     await page.getByRole("region", { name: "Review agent", exact: true }).waitFor();
     await page.waitForTimeout(500);
     await page.screenshot({ animations: "disabled", path: `${dir}/agent-tab-header.png` });
@@ -144,11 +171,12 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await page.mouse.wheel(0, 1200);
     await page.waitForTimeout(600);
     const before = await scroller.evaluate((el) => el.scrollTop);
-    await commands.getByRole("button", { name: "Go to main thread", exact: true }).click();
+    await goToMainThread();
     await page.waitForURL(new RegExp(main));
     await expect.poll(() => page.locator("[contenteditable=true]").evaluateAll((boxes) => boxes.map((el) => (el as HTMLElement).innerText).join("\n"))).toContain(reply);
     // Above its message box, the way back: the review it's the main thread of, with what's open, whatever its folder.
-    const back = page.getByRole("button", { name: /^Review, / });
+    // On the thread that is the review's main thread, its name says so first: "Main thread of this review. Review, 1 comment open".
+    const back = page.getByRole("button", { name: /^Main thread of this review\. Review, / });
     await back.waitFor();
     await page.screenshot({ animations: "disabled", path: `${dir}/thread-line-back.png` });
     await back.click();
@@ -157,7 +185,7 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     const after = await scroller.evaluate((el) => el.scrollTop);
     expect(Math.abs(after - before), `the review's scroll, ${before} before the thread and ${after} after it, is where it was`).toBeLessThan(40);
     // And Main thread ↗ again, to its Review tab: the comment, Review ↗, and the agent's first message, there.
-    await commands.getByRole("button", { name: "Go to main thread", exact: true }).click();
+    await goToMainThread();
     await page.waitForURL(new RegExp(main));
     const show = page.getByRole("button", { name: /^Show right panel/ }).first();
     await show.waitFor({ timeout: 5000 }).then(() => show.click()).catch(() => {});
@@ -187,12 +215,12 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await page.locator("body").click({ position: { x: 700, y: 400 } });
     await page.keyboard.press("ControlOrMeta+Shift+Period");
     await page.waitForURL(/\/review\/e2e-doing/);
-    await commands.getByRole("button", { name: "Ask agent", exact: true }).waitFor();
+    await commands.getByRole("button", { name: "Agent", exact: true }).waitFor();
     // A phone: BB's panel over the page, from the dock.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
     await hideBbPanel(page);
-    await commands.getByRole("button", { name: "Ask agent", exact: true }).click();
+    await commands.getByRole("button", { name: "Agent", exact: true }).click();
     const agent = page.getByRole("region", { name: "Review agent", exact: true });
     await agent.waitFor();
     await page.waitForTimeout(800);

@@ -162,7 +162,7 @@ test("All reviews opens the review list", async () => {
   slot.lifecycle.unmount();
 });
 
-test("Switch between review and main thread goes from a thread's page to its review, and from a review's page to its main thread", async () => {
+test("Switch between review and main thread goes from a thread's page to its review, and from a review's page to its main thread, or the picker without one", async () => {
   const { command, mount } = await load();
   // Installed under another id, as a development copy is: its pages' addresses say so.
   const overlay = mount("code-review-workspace-dev");
@@ -192,10 +192,17 @@ test("Switch between review and main thread goes from a thread's page to its rev
   await switcher.run(context);
   expect(overlay.inspection.navigateCalls.at(-1)).toEqual({ method: "toThread", threadId: "coder" });
   withdraw();
-  // No main thread, or All reviews: nothing to switch to.
-  const none = publishWorkspace(testWorkspace("local-1"));
-  expect(switcher.isAvailable!(context)).toBe(false);
+  // No main thread: it opens the Main thread tab, the picker, its search focused.
+  const opened = vi.fn();
+  const none = publishWorkspace(testWorkspace("local-1", { panel: { view: null, open: opened, toggle: () => {}, close: () => {} } }));
+  expect(switcher.isAvailable!(context)).toBe(true);
+  await switcher.run(context);
+  await waitFor(() => expect(opened).toHaveBeenCalledWith("main"));
   none();
+  // With Send to thread off, or on All reviews: nothing to switch to.
+  const off = publishWorkspace(testWorkspace("local-1", { sendToThread: false }));
+  expect(switcher.isAvailable!(context)).toBe(false);
+  off();
   history.pushState(null, "", "/plugins/code-review-workspace-dev/review");
   expect(switcher.isAvailable!(context)).toBe(false);
   // Of two panes, the review you last worked in, whatever the address says.

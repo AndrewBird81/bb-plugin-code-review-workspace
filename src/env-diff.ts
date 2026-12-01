@@ -40,6 +40,10 @@ export type FeatureDiff =
     baseFrom: BaseFrom;
     /** The base is gone from the folder, and what the diff is against instead; null when it's there. */
     baseNotice: string | null;
+    /** The commits the folder's head has since it left the base, read once here so the page's base chip needs no git; null when bb can't say. */
+    baseCommits: number | null;
+    /** What the diff was read against when it isn't `base`: the commit where the branch left a base that's gone. */
+    baseUsed: string | null;
     /** Why the diff is incomplete, for the review to say; null when it's whole. */
     notice: string | null;
     /** The branch's PR, as bb's GitHub PR status plugin said; absent for none, or when it couldn't say. */
@@ -469,6 +473,7 @@ export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, in
     // File reads and stored diffs take it as a fixed commit, never a name that moves.
     if (!mergeBaseRef || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(mergeBaseRef)) return { outcome: "unavailable", message: `Couldn’t find where this folder’s branch left ${named}.` };
 
+    const baseCommits = (await commitsSince(bb, env.id, mergeBaseRef))?.ahead ?? null;
     const hidden: HiddenFile[] = [];
     const flagged: string[] = [];
     const shown: ChangedFile[] = [];
@@ -527,6 +532,8 @@ export async function readFeatureDiff(bb: BbPluginApi, feature: FolderToRead, in
       mergeBaseRef,
       baseFrom: from,
       baseNotice: baseNotice ?? null,
+      baseCommits,
+      baseUsed: base !== named ? base : null,
       notice: listed.truncated ? `This folder has more changed files than BB lists at once, so the review has the first ${listed.files.length}.` : null,
       ...pr ? { pr } : {},
     };

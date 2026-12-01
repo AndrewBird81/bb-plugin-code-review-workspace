@@ -172,14 +172,17 @@ test("a base you chose that's gone, as a parent squash-merged and deleted, falls
   const LAST = "ab".repeat(20);
   const folder: Folder = { files: [{ path: "a.ts" }], gone: ["origin/feat/parent"], refs: { main: { ahead: 5 }, "origin/main": { ahead: 3 }, [LAST]: { ahead: 1 } } };
   const diff = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, chosenBase: "origin/feat/parent", baseRef: "origin/feat/parent", mergeBaseRef: LAST }));
-  expect(diff).toMatchObject({ base: "origin/feat/parent", mergeBaseRef: LAST, baseFrom: "chosen" });
+  // Its commits since the base are read once here, for the page's base chip, which reads no git.
+  expect(diff).toMatchObject({ base: "origin/feat/parent", mergeBaseRef: LAST, baseFrom: "chosen", baseCommits: 1 });
+  // It names what the diff was really against, so the base chip agrees with the notice.
+  expect(diff.baseUsed).toBe(LAST);
   expect(diff.baseNotice).toMatch(/^origin\/feat\/parent is gone from the folder, merged or deleted, so the diff is against abababa/);
   // An automatic base that's gone does the same, rather than fall back to main and show the parent's commits.
   const auto = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, baseRef: "origin/feat/parent", mergeBaseRef: LAST }));
   expect(auto).toMatchObject({ mergeBaseRef: LAST, baseFrom: "automatic", baseNotice: expect.stringContaining("is gone") });
   // A last commit the head no longer has: the automatic base, and the notice says the chosen one is gone.
   const moved = available(await readFeatureDiff(folderHost({ ...folder, refs: { ...folder.refs, [LAST]: { ahead: 1, behind: 2 } } }).bb, { ...feature, chosenBase: "origin/feat/parent", mergeBaseRef: LAST }));
-  expect(moved).toMatchObject({ base: "origin/main", baseFrom: "automatic", baseNotice: "The base you chose, origin/feat/parent, is gone from the folder, so the diff is against the automatic base." });
+  expect(moved).toMatchObject({ base: "origin/main", baseFrom: "automatic", baseUsed: null, baseNotice: "The base you chose, origin/feat/parent, is gone from the folder, so the diff is against the automatic base." });
   // One that's there: no notice.
   expect(available(await readFeatureDiff(folderHost(folder).bb, { ...feature, chosenBase: "main" }))).toMatchObject({ base: "main", baseFrom: "chosen", baseNotice: null });
 });

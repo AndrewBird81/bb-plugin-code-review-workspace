@@ -24,6 +24,7 @@ import { SnoozeChoices } from "./SnoozeChoices";
 import { useReviewActions } from "./ReviewActions";
 import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { timeAgo } from "./time-ago";
+import { diffBase, FolderBase } from "./reading/DiffOptions";
 
 /** A text button in a line of text is 44px tall on a coarse pointer, its words centred in it. */
 const TOUCH_TEXT = "pointer-coarse:min-h-11";
@@ -271,9 +272,9 @@ export const ReviewHeader = memo(function ReviewHeader({ review, guideTitle, che
   const snooze = onSnooze && <Snooze review={review} snoozing={snoozing} onSnooze={onSnooze} />;
   const identity = reviewIdentity(review, guideTitle);
   // A PR's branches; a local review's range, its head as the id has it: main ← snooze-checks. A single ref is in the id;
-  // a folder's review has its base and branch.
+  // a folder's review has its base, the one its diff is really against, and branch.
   const range = review.kind === "ref" && !review.feature ? review.gitRef?.split(/\.{2,3}/) : null;
-  const [base, head] = review.kind === "ref" && review.feature ? [review.feature.baseRef, branchLabel(review.feature.branch)]
+  const [base, head] = review.kind === "ref" && review.feature ? [diffBase(review.feature), branchLabel(review.feature.branch)]
     : range ? range.length === 2 && range[0] && range[1] ? [range[0], branchLabel(range[1])] : [null, null] : [review.base, review.head];
   const path = review.kind === "ref" ? review.place?.path ?? review.cwd : undefined;
   // Beside its folder, a local id needn't add the folder's end to tell it apart.
@@ -297,6 +298,8 @@ export const ReviewHeader = memo(function ReviewHeader({ review, guideTitle, che
           && <span className="inline-flex min-w-0 max-w-full items-center gap-1"><span className="sr-only">{head} into {base}</span><span aria-hidden className="contents"><BranchChip>{base}</BranchChip><Icon name="ArrowRight" className="size-3 shrink-0 rotate-180 text-subtle-foreground" /><BranchChip>{head}</BranchChip></span></span>,
         !!readLines && <span className="tabular-nums" title={`Without lockfiles and generated files. Reading time at about ${LINES_PER_HOUR} changed lines an hour.`}>{readLines.toLocaleString()} changed {readLines === 1 ? "line" : "lines"} · {readingTime(readLines)}</span>,
       ]} />
+      {/* A folder's review: what its diff is against, and a warning when that base is gone. */}
+      {review.kind === "ref" && review.feature && !review.feature.folderGone && <FolderBase />}
       {facts.length > 0 && <p className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-foreground/90">{facts}</p>}
       {(rounds.length > 0 || stack) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">

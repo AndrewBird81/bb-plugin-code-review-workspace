@@ -1,10 +1,12 @@
 // A review's implementation thread, its main thread, for agents and the page: `bb review thread` shows it, sets it,
 // starts a new one (New implementation agent, with a handoff, or a fork), and detaches it; the review agent's
 // set_main_thread, start_main_thread and send_message do the same in a turn the reviewer started; and the RPCs the
-// page's picker and forms use (mainThreadInfo, detachMainThread, sendMessage, searchThreads).
+// page's picker and forms use (mainThreadInfo, detachMainThread, sendMessage, searchThreads, newThreadPlan).
 import type { PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { detachMainThread, mainThreadLink, sendMessage, setMainThread, startMainThread, toJoinedFolder, type StartOptions } from "./loop";
+import { detachMainThread, freshPlace, mainThreadLink, sendMessage, setMainThread, startMainThread, toJoinedFolder, type StartOptions } from "./loop";
+import { fixerPlace } from "./own-pr";
+import { usesFixer } from "../lib/fixer";
 import { assistantReview, mergedAway } from "./draft-comments";
 import { draftsOut } from "./fix-tally";
 import { commentsOut, reported } from "../lib/fixes";
@@ -64,10 +66,32 @@ export interface MainThreadInfo {
   waitsOnThreadId: string | null;
 }
 
+/** How many threads each of the picker's groups lists. */
+const GROUP_LIMIT = 50;
+/** How long the picker keeps machines and projects. */
+const CACHE_MS = 30_000;
+
+/** A thread as BB lists or finds it, as much as the picker reads. */
+type Row = { id: string; title: string | null; titleFallback: string | null; projectId: string; environmentId?: string | null; environmentPath?: string | null; environmentHostId?: string | null; environmentBranchName?: string | null; status: string; archivedAt: number | null; deletedAt?: number | null; visibility?: string };
+
+/** `read`'s answer, kept CACHE_MS; a failure answers `fallback` and isn't kept. */
+function shortCache<T>(read: () => Promise<T>, fallback: T): () => Promise<T> {
+  let kept: { at: number; value: Promise<T> } | null = null;
+  return () => {
+    if (kept && Date.now() - kept.at < CACHE_MS) return kept.value;
+    const value = read().catch(() => { kept = null; return fallback; });
+    kept = { at: Date.now(), value };
+    return value;
+  };
+}
+
 export function register(deps: ServeDeps) {
   const { bb, store, sync, changed, classify } = deps;
   const sendOn = async () => (await store.getPreferences()).preferences.knobs.sendToThread;
   const off = "Send to thread is off in Review settings. Turn on Send comments to the main thread there first.";
+  // The picker asks as you type: machines and projects change rarely, so they're kept a short while.
+  const cachedMachines = shortCache(() => listMachines(bb), []);
+  const cachedProjects = shortCache(() => bb.sdk.projects.list({ includePersonal: true }), []);
 
   async function info(targetKey: string): Promise<MainThreadInfo | null> {
     const read = await store.exclusive(async (tx) => {
@@ -215,27 +239,115 @@ export function register(deps: ServeDeps) {
         return { ok: false, warning: error(failure), offers: [] };
       }
     },
-    async searchThreads({ query, includeArchived = false, allProjects = false, targetKey }) {
-      const projectId = targetKey ? (await store.getReview(targetKey))?.projectId : undefined;
-      const [machines, projects] = await Promise.all([listMachines(bb).catch(() => []), bb.sdk.projects.list({ includePersonal: true }).catch(() => [])]);
+    async searchThreads({ query, includeArchived = false, allProjects = false, targetKey, groups }) {
+      const review = targetKey ? await store.getReview(targetKey) : null;
+      const projectId = review?.projectId;
+      const [machines, projects] = await Promise.all([cachedMachines(), cachedProjects()]);
       const hidden = new Set([...(await store.listAssistantThreads()).map((agent) => agent.threadId), ...(await store.listGenerationWorkers()).map((writer) => writer.workerId)]);
-      type Row = { id: string; title: string | null; titleFallback: string | null; projectId: string; environmentPath?: string | null; environmentHostId?: string | null; status: string; archivedAt: number | null; visibility?: string };
-      let rows: Row[];
-      if (query.trim()) {
-        const found = await bb.sdk.threads.search({ query: query.trim() });
-        rows = [...found.active.results, ...includeArchived ? found.archived.results : []].map((result) => result.thread as Row);
-      } else {
-        rows = [...await bb.sdk.threads.list({ limit: 50, ...projectId && !allProjects ? { projectId } : {} }) as Row[], ...includeArchived ? await bb.sdk.threads.list({ limit: 50, archived: true, ...projectId && !allProjects ? { projectId } : {} }) as Row[] : []];
+      const text = query.trim();
+      // One search answers every group: BB's search gives active and archived results apart.
+      const found = text ? await bb.sdk.threads.search({ query: text }) : null;
+      const searched = (archived: boolean) => (found ? archived ? found.archived.results : found.active.results : []).map((result) => result.thread as Row);
+      const usable = (row: Row) => !row.deletedAt && row.visibility !== "hidden" && !hidden.has(row.id);
+      const shape = (row: Row) => ({
+        id: row.id, title: row.title ?? row.titleFallback ?? null,
+        project: projects.find((project) => project.id === row.projectId)?.name ?? null, projectId: row.projectId,
+        folder: row.environmentPath ? homeShort(row.environmentPath) : null,
+        machine: machines.find((machine) => machine.hostId === row.environmentHostId)?.name ?? null,
+        status: row.status, archived: !!row.archivedAt,
+        ...review ? { linked: linked.get(row.id) ?? null, here: here(row) } : {},
+      });
+      // The threads the review records, its main thread and those before it, whatever project they're in now: a review
+      // that moved project still lists them. A query keeps those whose title has it.
+      const linked = new Map<string, "main" | "before">();
+      if (review?.mainThread) linked.set(review.mainThread.threadId, "main");
+      for (const before of [...review?.implementers ?? []].reverse()) if (!linked.has(before.threadId)) linked.set(before.threadId, "before");
+      const branch = review?.feature?.branch ?? review?.head ?? null;
+      const here = (row: Row) => !!review && (!!review.feature && !review.feature.folderGone && row.environmentId === review.feature.environmentId || !!branch && row.environmentBranchName === branch);
+      /** Each group capped on its own, so one never crowds out another. */
+      const cap = (rows: Row[]) => [...new Map(rows.filter(usable).map((row) => [row.id, row])).values()].slice(0, GROUP_LIMIT);
+      async function near(archivedToo: boolean): Promise<Row[]> {
+        const rows = text ? [...searched(false), ...archivedToo ? searched(true) : []]
+          : [...await bb.sdk.threads.list({ limit: GROUP_LIMIT, ...projectId && !allProjects ? { projectId } : {} }) as Row[], ...archivedToo ? await bb.sdk.threads.list({ limit: GROUP_LIMIT, archived: true, ...projectId && !allProjects ? { projectId } : {} }) as Row[] : []];
+        const recorded: Row[] = [];
+        for (const id of linked.keys()) {
+          let thread = rows.find((row) => row.id === id) ?? await bb.sdk.threads.get({ threadId: id }).then((got) => got as unknown as Row, () => null);
+          // A thread read on its own names its folder, not its machine.
+          if (thread?.environmentId && thread.environmentHostId === undefined) {
+            const env = await (async () => bb.sdk.environments.get({ environmentId: thread!.environmentId! }))().catch(() => null);
+            thread = { ...thread, environmentHostId: env?.hostId ?? null, environmentPath: thread.environmentPath ?? env?.path ?? null };
+          }
+          if (!thread || thread.deletedAt || (thread.archivedAt && !archivedToo && linked.get(id) !== "main")) continue;
+          const title = thread.title ?? thread.titleFallback ?? "";
+          if (text && !title.toLowerCase().includes(text.toLowerCase()) && !rows.some((row) => row.id === id)) continue;
+          recorded.push(thread);
+        }
+        const listed = rows.filter((row) => allProjects || !projectId || row.projectId === projectId);
+        // The recorded ones aren't capped away: they come first, and the cap is the rest's.
+        return [...recorded, ...cap(listed.filter((row) => !linked.has(row.id)))];
       }
-      const threads = [...new Map(rows.filter((row) => row.visibility !== "hidden" && !hidden.has(row.id) && (allProjects || !projectId || row.projectId === projectId)).map((row) => [row.id, row])).values()];
+      /** Other projects' active threads, the review's own project left out before the cap. */
+      async function others(): Promise<Row[]> {
+        const rows = text ? searched(false) : await bb.sdk.threads.list({ limit: GROUP_LIMIT * 4 }) as Row[];
+        return cap(rows.filter((row) => !row.archivedAt && (!projectId || row.projectId !== projectId)));
+      }
+      /** Archived threads only, from any project. */
+      async function archived(): Promise<Row[]> {
+        const rows = text ? searched(true) : await bb.sdk.threads.list({ limit: GROUP_LIMIT, archived: true }) as Row[];
+        return cap(rows.filter((row) => !!row.archivedAt));
+      }
+      if (!groups) return { threads: (await near(includeArchived)).map(shape) };
+      const asked = new Set(groups);
+      const [nearRows, otherRows, archivedRows] = await Promise.all([asked.has("near") ? near(false) : null, asked.has("others") ? others() : null, asked.has("archived") ? archived() : null]);
       return {
-        threads: threads.slice(0, 50).map((row) => ({
-          id: row.id, title: row.title ?? row.titleFallback ?? null,
-          project: projects.find((project) => project.id === row.projectId)?.name ?? null, projectId: row.projectId,
-          folder: row.environmentPath ? homeShort(row.environmentPath) : null,
-          machine: machines.find((machine) => machine.hostId === row.environmentHostId)?.name ?? null,
-          status: row.status, archived: !!row.archivedAt,
-        })),
+        threads: (nearRows ?? []).map(shape),
+        groups: { ...nearRows ? { near: nearRows.map(shape) } : {}, ...otherRows ? { others: otherRows.map(shape) } : {}, ...archivedRows ? { archived: archivedRows.map(shape) } : {} },
+      };
+    },
+    async newThreadPlan({ targetKey }) {
+      const review = await store.getReview(targetKey);
+      if (!review) throw new Error("This review no longer exists.");
+      const place = freshPlace(review);
+      const fixer = usesFixer(review);
+      let hostId: string | null = review.feature && !fixer ? review.feature.hostId : null;
+      let machine: string | null = review.feature && !fixer ? review.feature.machine : null;
+      let where = place.said;
+      let problem: string | null = null;
+      // A worktree at the PR's head: its machine is yours to choose. Its head not known yet, the thread starts where
+      // a fresh one goes instead, as startMainThread does.
+      let chooseMachine = false;
+      const { implementationAgent } = (await store.getPreferences()).preferences;
+      if (fixer) {
+        try {
+          const found = await fixerPlace(bb, store, review);
+          if (found) {
+            ({ hostId, machine, said: where } = found);
+            chooseMachine = true;
+            // As implementationExecution places it: the Implementation agent's machine over the one fixerPlace found.
+            const agentHost = implementationAgent?.hostId;
+            if (agentHost && agentHost !== hostId) {
+              const name = (await cachedMachines()).find((known) => known.hostId === agentHost)?.name ?? null;
+              where = found.machine ? where.replace(` on ${found.machine}`, name ? ` on ${name}` : "") : where;
+              hostId = agentHost;
+              machine = name;
+            }
+          }
+        } catch (failure) { problem = error(failure); }
+      }
+      const defaults = implementationAgent ?? (review.projectId ? await bb.sdk.projects.defaultExecutionOptions({ projectId: review.projectId }).catch(() => null) : null);
+      const main = review.mainThread;
+      const oldTitle = main ? await bb.sdk.threads.get({ threadId: main.threadId }).then((thread) => thread.title ?? thread.titleFallback ?? null, () => null) : null;
+      const open = (await store.getDraft(targetKey)).comments.filter((comment) => (!comment.state || comment.state === "open") && comment.file).length;
+      const own = await isOwnChange(review).catch(() => false);
+      const pr = review.kind === "pr" && review.number ? `PR #${review.number}${review.repo ? ` in ${review.repo}` : ""}` : null;
+      const brief = pr
+        ? `Take over ${pr}${review.title ? `, “${review.title}”` : ""}: read the PR, its description and any ticket it links, and come up to speed. Then wait for my comments.`
+        : "Work on this review’s changes: read what’s changed so far, and come up to speed. Then wait for my comments.";
+      return {
+        brief, where, hostId, machine, chooseMachine, problem,
+        agent: defaults ? { providerId: defaults.providerId, model: defaults.model, reasoningLevel: defaults.reasoningLevel } : null,
+        openComments: open, letPush: !!review.letPush, theirs: !own && !toJoinedFolder(review) ? theirPr(review) : null,
+        old: main ? { threadId: main.threadId, title: oldTitle } : null,
       };
     },
   } satisfies Partial<RpcHandlers>;
