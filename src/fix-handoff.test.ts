@@ -64,10 +64,10 @@ test("starts a visible thread in the review's project that names the PR, its bra
   expect(await store.getDraft("pr-1")).toEqual(before);
 });
 
-test("sends only the comments you chose, with the review agent's execution", async () => {
+test("sends only the comments you chose, on the Implementation agent, never the review agent's", async () => {
   const { bb, store, spawns } = host();
   await ownPr(store);
-  await store.savePreferences({ ...(await store.getPreferences()).preferences, assistantAgent: { hostId: "h1", providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } }, (await store.getPreferences()).revision);
+  await store.savePreferences({ ...(await store.getPreferences()).preferences, assistantAgent: { providerId: "pi", model: "local", reasoningLevel: "low", permissionMode: "auto" }, implementationAgent: { providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } }, (await store.getPreferences()).revision);
   await startFixThread(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);
   const [spawn] = spawns();
   expect(spawn).toMatchObject({ projectId: "p1", environment: { type: "project-default" }, providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" });
@@ -162,7 +162,7 @@ test("says why the thread couldn't start", async () => {
   await expect(startFixThread(offline.bb, offline.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("Couldn’t start the thread: The machine is offline.");
   const noAgent = host(undefined, null);
   await ownPr(noAgent.store);
-  await expect(startFixThread(noAgent.bb, noAgent.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("bb has no default agent for the review's project. Choose an agent for the Review agent in Review settings.");
+  await expect(startFixThread(noAgent.bb, noAgent.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("bb has no default agent for the review's project. Choose an agent for the Implementation agent in Review settings");
   expect(noAgent.spawns()).toHaveLength(0);
 });
 
@@ -186,13 +186,13 @@ test("a problem the PR didn't introduce says so, as it would post, while Keep pr
 test("Fix in a new thread and Send mark a pre-existing problem while Settings keeps them apart, and not while it doesn't", async () => {
   for (const preExistingFindings of [true, false]) {
     const { bb, store, spawns } = host();
-    await ownPr(store, { sourceThreadId: "coder", sourceThreadAt: 1 });
+    await ownPr(store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1 });
     await store.upsertDraftComment("pr-1", { file: "src/a.ts", line: 3, side: "RIGHT", introduced: false, body: "Name this better." });
     await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, preExistingFindings } }, (await store.getPreferences()).revision);
     await startFixThread(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);
     expect(spawns()[0].prompt.includes("**Pre-existing:** Name this better.")).toBe(preExistingFindings);
     const sending = sendHost({ coder: { title: "Retry uploads" } });
-    await ownPr(sending.store, { sourceThreadId: "coder", sourceThreadAt: 1 });
+    await ownPr(sending.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1 });
     await sending.store.upsertDraftComment("pr-1", { file: "src/a.ts", line: 3, side: "RIGHT", introduced: false, body: "Name this better." });
     await sending.store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, preExistingFindings } }, (await sending.store.getPreferences()).revision);
     await send({ bb: sending.bb, store: sending.store, changed: () => {} }, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);

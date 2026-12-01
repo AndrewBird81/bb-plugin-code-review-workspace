@@ -79,7 +79,7 @@ function host() {
 /** A local review of /repo, main...feature, whose main thread is `coder`, with six comments, all sent in Send 1. */
 async function sentSix(h: ReturnType<typeof host>, store: AsyncStore) {
   await store.saveReview({ targetKey: "ref-1", kind: "ref", gitRef: "main...feature", status: "ready", createdAt: 1, projectId: "p1", cwd: "/repo" });
-  await store.setLifecycle("ref-1", { sourceThreadId: "coder" });
+  await store.setLifecycle("ref-1", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch("ref-1", PATCH);
   await store.setAssistantThread("ref-1", "agent");
   for (const at of AT) await store.upsertDraftComment("ref-1", { ...at, body: `Fix line ${at.line}.` });
@@ -193,7 +193,7 @@ test("bb review ready, from the main thread's subagent, makes it Ready with what
   expect(await turnOf(h)).toMatchObject({ group: "needs", reason: "fixes-ready", label: "Ready to re-review" });
   // A second review's comments sent to the same thread.
   await store.saveReview({ targetKey: "ref-2", kind: "ref", gitRef: "main...other", status: "ready", createdAt: 2, projectId: "p1", cwd: "/repo" });
-  await store.setLifecycle("ref-2", { sourceThreadId: "coder" });
+  await store.setLifecycle("ref-2", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch("ref-2", PATCH);
   await store.upsertDraftComment("ref-2", { ...AT[0]!, body: "Here too." });
   await h.harness.behavior.callRpc("sendToSourceThread", { targetKey: "ref-2", comments: [AT[0]] });
@@ -243,7 +243,7 @@ test("Check now with nothing out, or the re-review check off, says so and asks n
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "ref-1", kind: "ref", gitRef: "main...feature", status: "ready", createdAt: 1, projectId: "p1", cwd: "/repo" });
   expect(await h.harness.behavior.callRpc("checkFixes", { targetKey: "ref-1" })).toEqual({ ok: false, error: "No comments are out with the main thread to check." });
-  await store.setLifecycle("ref-1", { sourceThreadId: "coder" });
+  await store.setLifecycle("ref-1", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch("ref-1", PATCH);
   await store.setAssistantThread("ref-1", "agent");
   await store.upsertDraftComment("ref-1", { ...AT[0]!, body: "Fix it." });
@@ -353,7 +353,7 @@ test("a GitHub thread sent from your own PR keeps its report on the review (S5),
   const h = host();
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: "me", headSha: "abc1234", status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c9"] }], threadSends: { PRRT_1: { id: "c9", sendN: 1 } } });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c9"] }], threadSends: { PRRT_1: { id: "c9", sendN: 1 } } });
   expect(await cli(h, "coder", "report", "c9", "done", "--note", "Replied and fixed.")).toMatchObject({ exitCode: 0, stdout: "Reported c9 done on web#12. That was the last one: the review goes back to the reviewer to re-review." });
   const review = (await store.getReview("pr-1"))!;
   expect(review.threadSends).toEqual({ PRRT_1: { id: "c9", sendN: 1, claim: { outcome: "done", note: "Replied and fixed.", threadId: "coder", at: expect.any(Number) } } });
@@ -425,7 +425,7 @@ test("ready with nothing out says so and changes nothing; an unknown review name
   expect(await cli(h, "coder", "report", "c2", "declined")).toMatchObject({ stdout: "Reported c2 declined on repo:feature. 2 of 6 reported." });
   // A review whose comments were all sent again elsewhere, or resolved: nothing is out.
   await store.saveReview({ targetKey: "ref-2", kind: "ref", gitRef: "main...other", status: "ready", createdAt: 2, projectId: "p1", cwd: "/repo" });
-  await store.setLifecycle("ref-2", { sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c40"] }] });
+  await store.setLifecycle("ref-2", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c40"] }] });
   expect(await cli(h, "coder", "ready", "ref-2")).toEqual({ exitCode: 0, stdout: "No comments from repo:other are out with a thread, so there's nothing to finish.", stderr: "" });
   expect((await store.getReview("ref-2"))!.sends![0]!.readyAt).toBeUndefined();
 });
@@ -434,7 +434,7 @@ test("an inferred claim never replaces a report that came while the check ran, o
   const h = host();
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: "me", headSha: "abc1234", status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c9"] }], threadSends: { PRRT_1: { id: "c9", sendN: 1 } } });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sends: [{ n: 1, at: 1, threadId: "coder", ids: ["c9"] }], threadSends: { PRRT_1: { id: "c9", sendN: 1 } } });
   // The check read the review before the report landed.
   const stale = (await store.getReview("pr-1"))!;
   await cli(h, "coder", "report", "c9", "done", "--note", "Fixed and replied.");
@@ -448,7 +448,7 @@ test("a check of your feedback, as on a re-request, reads no sent comments and i
   const h = host();
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: "dana", headSha: "abc1234", status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: false, sourceThreadId: "coder", submittedAt: 5, submittedVerdict: "REQUEST_CHANGES", submittedHeadSha: "abc1234" });
+  await store.setLifecycle("pr-1", { ownPr: false, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", submittedAt: 5, submittedVerdict: "REQUEST_CHANGES", submittedHeadSha: "abc1234" });
   await store.savePatch("pr-1", PATCH);
   await store.setAssistantThread("pr-1", "agent");
   await store.upsertDraftComment("pr-1", { ...AT[0]!, body: "Fix it." });
@@ -471,7 +471,7 @@ test("on your own PR, the thread you sent a teammate's thread and review summary
   const h = host();
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: "me", head: "retry-uploads", headSha: "a".repeat(40), status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder", prConversation: [{ id: "PRR_9", kind: "review", author: "dana", bot: false, state: "CHANGES_REQUESTED", body: "Can you add tests?", at: 5, url: null, waiting: true }] });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", prConversation: [{ id: "PRR_9", kind: "review", author: "dana", bot: false, state: "CHANGES_REQUESTED", body: "Can you add tests?", at: 5, url: null, waiting: true }] });
   await store.savePatch("pr-1", PATCH);
   await store.setAssistantThread("pr-1", "agent");
   await store.saveFeedbackThreads("pr-1", [{ id: "PRRT_1", commentId: 7, reviewId: null, path: "src/a.ts", line: 2, originalLine: 2, startLine: null, side: "RIGHT", subjectType: "LINE",
