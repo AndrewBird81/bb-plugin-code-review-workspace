@@ -58,7 +58,7 @@ export function register(deps: ServeDeps) {
           pr: repo && review.number && review.url ? { repo, number: review.number, url: review.url, author: review.author ?? review.signals?.author ?? null } : null,
           branch: (review.kind === "pr" ? review.head : review.feature?.branch) ?? null,
           folder,
-          mainThreadId: review.mainThread?.threadId ?? review.sourceThreadId ?? null,
+          mainThreadId: review.mainThread?.threadId ?? null,
           threadIds: linkedThreads(review),
           waitsOn: standing.waitsOn,
           waitsOnThreadId: standing.thread,

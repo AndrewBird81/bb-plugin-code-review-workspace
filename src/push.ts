@@ -442,7 +442,7 @@ async function readAfter(deps: Deps & Pick<ServeDeps, "sync">, thread: { id: str
   const { store, gh } = deps;
   if (!(await store.getPreferences()).preferences.knobs.sendToThread) return;
   const reviews = (await store.listReviews()).filter((review) => !review.archivedAt && !review.userArchivedAt
-    && (review.push?.threadId === thread.id || (review.mainThread?.threadId ?? review.sourceThreadId) === thread.id));
+    && (review.push?.threadId === thread.id || review.mainThread?.threadId === thread.id));
   for (const review of reviews) {
     const place = pushPlace(review);
     if (typeof place === "string") continue;

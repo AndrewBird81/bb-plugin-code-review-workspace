@@ -7,9 +7,9 @@ import type { MainThreadLink } from "../src/loop";
 import type { ReviewLifecycle } from "../src/store";
 import { useKnob } from "./settings";
 
-/** The id of the thread a review's Sends go to: its main thread, or for a review from before 1.8.0, the thread bb review ran in. */
-export const recipientOf = (review: Pick<ReviewLifecycle, "mainThread" | "sourceThreadId"> | null | undefined): string | null =>
-  review?.mainThread?.threadId ?? review?.sourceThreadId ?? null;
+/** The id of the thread a review's Sends go to: its main thread. Opening a review in a thread doesn't make it one. */
+export const recipientOf = (review: Pick<ReviewLifecycle, "mainThread"> | null | undefined): string | null =>
+  review?.mainThread?.threadId ?? null;
 
 /**
  * The review's main thread while Send to thread is on and `active`: undefined until the server answers, null for none
