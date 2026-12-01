@@ -93,7 +93,8 @@ test("The review bar shows the main thread beside the diff, and ⋯ goes to it i
   expect(panelTabCalls(page)).toEqual(["openTab:main"]);
   const slot = renderPanelTab(app, "main", "br-1", options);
   const tab = await slot.findByRole("region", { name: "Main thread" });
-  expect(within(tab).getByRole("heading", { level: 2 }).textContent).toBe("Main thread");
+  // Its header names the review it's for, as BB's title bar may be another pane's.
+  expect(within(tab).getByRole("heading", { level: 2 }).textContent).toBe("Main thread · api:feat/snooze");
   const chat = await within(tab).findByTestId("bb-thread-chat");
   expect(chat.dataset).toMatchObject({ threadId: "coder", variant: "compact", permissionPolicy: "inherit" });
   // Which thread, on which machine, and that it's working now, so a Send waits.
@@ -109,10 +110,18 @@ test("The review bar shows the main thread beside the diff, and ⋯ goes to it i
 });
 
 test("on a phone, the dock's Main thread opens its tab, which BB's panel draws over the page, and ⋯ goes to the main thread", async () => {
-  const { page, bar } = await renderReview(folderReview, [390, 844]);
+  const { app, page, bar, options } = await renderReview(folderReview, [390, 844]);
   const dock = within(page.getByRole("group", { name: "Review commands" }));
   fireEvent.click(dock.getByRole("button", { name: "Main thread" }));
   expect(panelTabCalls(page)).toEqual(["openTab:main"]);
+  // The tab's thread line stays one row at 390px: its name cut at its end, the actions never wrapping under it.
+  const slot = renderPanelTab(app, "main", "br-1", options);
+  const tab = await slot.findByRole("region", { name: "Main thread" });
+  await within(tab).findByRole("button", { name: "Main thread options" });
+  const line = tab.querySelector<HTMLElement>("[data-thread-line]")!;
+  expect(line.className.split(" ")).not.toContain("flex-wrap");
+  expect(within(line).getByText("Build snooze").closest(".truncate")).toBeTruthy();
+  slot.lifecycle.unmount();
   fireEvent.click(await findReviewAction(page, "Go to main thread ↗"));
   expect(page.inspection.navigateCalls).toEqual([{ method: "toThread", threadId: "coder" }]);
   page.lifecycle.unmount();
@@ -275,16 +284,17 @@ test("an ask of the Main thread tab that BB doesn't open goes, rather than open 
 const PLAN = { brief: "Work on this review’s changes: read what’s changed so far.", where: "in ~/src/api", hostId: "h1", machine: "MaxBook", chooseMachine: false,
   agent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low" }, openComments: 2, letPush: false, theirs: null, old: null, problem: null };
 
-test("with no main thread, the tab says so, Start new thread first: its form is seeded by the server, and starts the thread with what you chose", async () => {
+test("with no main thread, the tab says so, New main thread… first: its form is seeded by the server, and starts the thread with what you chose", async () => {
   const setMainThread = vi.fn(async () => ({ ok: true, threadId: "new1" }));
   const setLetPush = vi.fn(async () => ({ ok: true }));
   const newThreadPlan = vi.fn(async () => PLAN);
   const slot = await renderTab({ ...folderReview, mainThread: null }, { setMainThread, setLetPush, newThreadPlan, searchThreads: async () => ({ threads: [found("docs", "Fix the docs", { here: true })], groups: { near: [found("docs", "Fix the docs", { here: true })] } }) });
   expect(await slot.findByText(/^No thread works on this yet\./)).toBeTruthy();
   const buttons = slot.getAllByRole("button").map((button) => button.textContent);
-  expect(buttons[0]).toBe("Start new thread");
+  // The button names the form it opens.
+  expect(buttons[0]).toBe("New main thread…");
   expect(await slot.findByRole("menu", { name: "Choose main thread" })).toBeTruthy();
-  fireEvent.click(slot.getByRole("button", { name: "Start new thread" }));
+  fireEvent.click(slot.getByRole("button", { name: "New main thread…" }));
   const form = within(await slot.findByRole("dialog", { name: "New main thread" }));
   const brief = await form.findByRole("textbox", { name: "Brief" }) as HTMLTextAreaElement;
   expect(brief.value).toBe(PLAN.brief);
@@ -373,7 +383,7 @@ test("on someone else's PR with no folder, the form chooses the machine for a wo
   const pr = { ...folderReview, targetKey: "pr-12", kind: "pr", repo: "acme/api", number: 12, author: "dana", feature: undefined, mainThread: null };
   const slot = await renderTab(pr, { setMainThread, searchThreads: async () => ({ threads: [] }), listMachines: async () => ({ machines: [{ hostId: "h1", name: "MaxBook", connected: true, server: true }, { hostId: "h2", name: "Studio", connected: true, server: false }] }),
     newThreadPlan: async () => ({ ...PLAN, where: "in a new worktree at aaaaaaa on MaxBook", chooseMachine: true, theirs: "This is @dana’s PR, not yours. Your review on GitHub stays as it is." }) });
-  fireEvent.click(await slot.findByRole("button", { name: "Start new thread" }));
+  fireEvent.click(await slot.findByRole("button", { name: "New main thread…" }));
   const form = within(await slot.findByRole("dialog", { name: "New main thread" }));
   expect(await form.findByText("Starts in a new worktree at aaaaaaa on MaxBook.")).toBeTruthy();
   expect(form.getByText(/This is @dana’s PR, not yours\. .* A push puts commits on their branch\./)).toBeTruthy();

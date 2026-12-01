@@ -200,7 +200,7 @@ function ReviewPane({ targetKey, main = false }: { targetKey: string; main?: boo
 const reviewId = (link: { targetKey: string; id?: string }) => link.id ?? link.targetKey;
 
 /**
- * In a thread's Info tab: "Main thread of api#4512 ↗", one per review it's the main thread of, each going to that
+ * In a thread's Info tab: "Main thread  api#4512 ↗", the label BB's, one id per review it's the main thread of, each going to that
  * review. A thread that was a review's main thread before says nothing.
  */
 export function MainThreadOfRow({ threadId }: ExperimentalThreadInfoProps) {
@@ -208,7 +208,8 @@ export function MainThreadOfRow({ threadId }: ExperimentalThreadInfoProps) {
   const navigate = useBbNavigate();
   const of = links ? mainThreadOf(links, threadId) : [];
   if (!of.length) return null;
-  return <DetailRow label="Main thread of" icon="Code" align="start">
+  // BB's label column is narrow: "Main thread of" was cut to "Main thread…". The value says which review.
+  return <DetailRow label="Main thread" icon="Code" align="start">
     <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5">
       {of.map((link) => <button key={link.targetKey} type="button" title="Go to this review" onClick={() => navigate.toPluginPanel("review", { subPath: link.targetKey })}
         className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-sm font-mono text-xs text-foreground underline decoration-border underline-offset-4 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50", TOUCH_TARGET)}>

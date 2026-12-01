@@ -6,6 +6,7 @@ import { experimental_useSidebarThreads, ThreadChat, useBbNavigate, useRpc } fro
 import type { rpcContract } from "../src/rpc-contract";
 import type { MainThreadLink } from "../src/loop";
 import { askChangeThread, useChangeThreadAsked, useMainThread } from "../lib/main-thread";
+import { reviewIdentity } from "../lib/review-identity";
 import { cn } from "../lib/utils";
 import { useWorkspace } from "../lib/workspace-context";
 import { ThreadName } from "./FixHandoff";
@@ -17,7 +18,7 @@ import { Icon, type IconName } from "./ui/icon";
 import { BUSY, DetachDialog, moveFocus, NewThreadForm, SendMessageDialog, ThreadPicker } from "./MainThreadPicker";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 
-/** Change main thread: the one picker (ThreadPicker), the main thread checked, then Start a new thread…, which opens the form. */
+/** Change main thread: the one picker (ThreadPicker), the main thread checked, then New implementation agent…, which opens its form. */
 function ChangeMainThread({ current, onChanged, onStart }: { current: string | null; onChanged: () => void; onStart: () => void }) {
   const { targetKey } = useWorkspace();
   const [open, setOpen] = useState(false);
@@ -40,7 +41,7 @@ function ChangeMainThread({ current, onChanged, onStart }: { current: string | n
         footer={<div className="mt-1 border-t border-border pt-1">
           <button type="button" role="menuitem" onKeyDown={(event) => moveFocus(event)} onClick={() => { openChange(false); onStart(); }}
             className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none", TOUCH_CONTROL)}>
-            <Icon name="Plus" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />Start a new thread…
+            <Icon name="Plus" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />New implementation agent…
           </button>
         </div>} />
     </PopoverContent>
@@ -97,26 +98,28 @@ function ThreadMenu({ onAct }: { onAct: (what: "change" | "handoff" | "message" 
   </Popover>;
 }
 
-/** Which thread it is, on which machine, and whether it's working now, so a Send waits for its turn; Change thread, ⋯ and Main thread ↗. */
+/** Which thread it is, on which machine, and whether it's working now, so a Send waits for its turn; Change thread, Main thread ↗ and ⋯, on one row. */
 function ThreadLine({ thread, onChanged, onAct }: { thread: MainThreadLink; onChanged: () => void; onAct: (what: "change" | "handoff" | "message" | "detach" | "start") => void }) {
   const navigate = useBbNavigate();
   const listed = experimental_useSidebarThreads().threads.find((item) => item.id === thread.threadId);
   const working = thread.state === "open" && !!listed && BUSY.has(listed.status);
-  return <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 border-b border-border py-1 pl-3 pr-1.5 text-xs text-muted-foreground">
-    <span className="flex min-w-0 flex-1 basis-40 items-center gap-1.5">
-      {/* A fixer's title names its review: two lines rather than cut. */}
-      <span className="min-w-0"><ThreadName threadId={thread.threadId} title={thread.title} wrap /></span>
-      {thread.machine && <span className="flex shrink-0 items-center gap-1"><span aria-hidden>·</span><Icon name="Laptop" className="size-3.5" aria-hidden /><span>{thread.machine}</span></span>}
-      {working && <span className="shrink-0">· Working: a Send waits for its turn</span>}
+  // One row at any width: the thread's name and facts give way, cut at their end; the actions keep their place.
+  return <div data-thread-line className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-border py-1 pl-3 pr-1.5 text-xs text-muted-foreground">
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="min-w-0 truncate"><ThreadName threadId={thread.threadId} title={thread.title} /></span>
+      {(thread.machine || working) && <span className="flex min-w-0 items-center gap-1 truncate">
+        {thread.machine && <><Icon name="Laptop" className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{thread.machine}</span></>}
+        {working && <span className="truncate">{thread.machine ? "· " : ""}Working: a Send waits for its turn</span>}
+      </span>}
     </span>
-    <ChangeMainThread current={thread.threadId} onChanged={onChanged} onStart={() => onAct("start")} />
+    <ChangeMainThread current={thread.threadId} onChanged={onChanged} onStart={() => onAct("handoff")} />
     {thread.state !== "gone" && <Hint label={switchHint("Go to the main thread")}><Button variant="ghost" size="sm" className={cn("h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={() => navigate.toThread(thread.threadId)}>Main thread<Icon name="ArrowUpRight" className="size-3.5" aria-hidden /></Button></Hint>}
     <ThreadMenu onAct={onAct} />
   </div>;
 }
 
 /**
- * With no main thread, the tab is the picker: "No thread works on this yet.", Start new thread first, then the search.
+ * With no main thread, the tab is the picker: "No thread works on this yet.", New main thread… first, then the search.
  * Asked for (Finish review's Choose, Send now, Push, the switch key), the search takes the focus.
  */
 function NoThread({ onChanged, onStart }: { onChanged: () => void; onStart: () => void }) {
@@ -126,14 +129,14 @@ function NoThread({ onChanged, onStart }: { onChanged: () => void; onStart: () =
   useEffect(() => { if (takeAsk()) search.current?.focus(); }, [takeAsk]);
   return <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
     <p className="text-sm text-muted-foreground">No thread works on this yet. Start one, or pick the thread working on the change: your Sends go there.</p>
-    <Button className={cn("self-start gap-1.5", TOUCH_CONTROL)} onClick={onStart}><Icon name="Plus" aria-hidden />Start new thread</Button>
+    <Button className={cn("self-start gap-1.5", TOUCH_CONTROL)} onClick={onStart}><Icon name="Plus" aria-hidden />New main thread…</Button>
     <p className="pt-2 text-xs font-medium text-muted-foreground">Or pick one</p>
     <ThreadPicker label="Choose main thread" current={null} onChosen={onChanged} searchRef={search} />
   </div>;
 }
 
 /**
- * The Main thread tab: its header names it and the review, `Main thread · api:snooze-checks · Snooze checks`; a line
+ * The Main thread tab: its header names it and the review's id, `Main thread · api:snooze-checks`; a line
  * says which thread it is, on which machine, and whether it's working now, with Change thread and Main thread ↗; then
  * the thread's chat, which can't widen its permissions. An archived thread shows its conversation without a box to write
  * in. `active`: the tab shows, so it reads the main thread and BB's thread list.
@@ -148,7 +151,7 @@ export function MainThreadPanel({ active }: { active: boolean }) {
   return <section aria-label="Main thread" className="flex h-full min-h-0 flex-1 flex-col">
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1.5">
       <Icon name="Code" className="size-4 shrink-0 text-primary" aria-hidden />
-      <h2 className="min-w-0 flex-1 truncate text-sm font-medium">Main thread</h2>
+      <h2 className="min-w-0 flex-1 truncate text-sm font-medium">Main thread<span className="font-normal text-muted-foreground"> · <span className="font-mono text-xs">{reviewIdentity(review).id}</span></span></h2>
     </div>
     {/* BB's thread list is read only while the tab shows. */}
     {thread && active && <ThreadLine thread={thread} onChanged={reload} onAct={onAct} />}

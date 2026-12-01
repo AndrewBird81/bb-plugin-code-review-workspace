@@ -222,7 +222,8 @@ test("a thread that's a review's main thread says so in its Info tab and on its 
   const { MainThreadOfRow, MainThreadMark } = await import("./ThreadSurfaces");
   const row = renderSlot({ component: MainThreadOfRow }, { threadId: "lead", projectId: "p1", environment: null } as never, { rpc: handlers({ links }) });
   const detail = await row.findByTestId("bb-detail-row");
-  expect(detail.textContent).toBe("Main thread ofweb#3api#12");
+  // A label short enough for BB's label column; the ids say which reviews.
+  expect(detail.textContent).toBe("Main threadweb#3api#12");
   fireEvent.click(within(detail).getByRole("button", { name: "api#12" }));
   expect(row.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "pr-1" } }]);
   cleanup();
