@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Fixer machine:** a fresh thread on a PR no thread worked on, with no folder, finds its machine through the repo's own BB project's default checkout; with none, it refuses and names the machines online, instead of BB's `hostId is required`. It suggests fetching the PR's head only when BB says a commit is missing.
+- **PR reviews belong to the repo's project:** the BB project whose remote names the PR's repo (one with a checkout first, then the lowest id). Reviews opened elsewhere move there on their next start, rebuild or pass, and before they start a thread.
+- **Detached HEAD and jj:** a folder on no branch can be reviewed, keyed by the branch at its HEAD (the bookmark at `@-` in colocated jj), else by the folder. Its moving head no longer pauses the review or reads as a rename.
+- **A gone base:** a chosen or automatic base that's no longer in the folder falls back to where the branch last left it, with a notice kept on the review (`feature.baseNotice`), instead of an error or `main`'s diff.
+- **Default branch:** a folder working on its default branch is against `origin/<default>`, so unpushed commits show.
+- **Stacked branches:** open PRs' heads the folder is built on are automatic-base candidates (`gh pr list`, kept a few minutes).
+- **`bb review` says its base:** `Diff: N commits, M files vs <base> (automatic|chosen|PR)`, and the next candidate with its `--base`.
+
 ## 1.17.0 — 2026-11-24
 
 - **Review passes:** `bb review update <review> [--notify]` starts one pass on a PR's review or a folder's: the current diff, the guide when the diff moved, fresh focuses, and a fresh hidden merge thread seeded with earlier findings, the implementer's reports and the reviewer's replies. `bb review result <review> [<pass-id>] [--json]` returns its findings (focus, agent and open draft comments), or `stale` once the PR's head or the folder moved. `--notify` sends the calling thread a receipt when the pass ends. `bb review round` is a deprecated alias.
