@@ -7,13 +7,13 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { isLocal, sameLocation, type CommentLocation, type DraftComment } from "./draft";
-import { newCommentIds, type ReviewLifecycle, type ReviewMeta, type SendEntry, type SnapshotFiles } from "./store";
+import { newCommentIds, type MainThread, type ReviewLifecycle, type ReviewMeta, type SendEntry, type SnapshotFiles } from "./store";
 import type { AsyncStore } from "./store-queue";
 import { assistantReview, mergedAway } from "./draft-comments";
 import { requireReviewRevision, reviewRevision } from "./review-revision";
 import { isMissingThread } from "./thread-errors";
-import { branchLine, checkedOutBranchLine, commentText, fenced, fixerExecution, fixerTitle, GUARD, GUARD_BUT_PUSH, header, isOwnChange, onlyLocal, placed, theirPr, where, type Placed } from "./fix-handoff";
-import { homeShort, mainThreadState } from "./feature-review";
+import { branchLine, checkedOutBranchLine, commentText, fenced, fixerTitle, implementationExecution, onMachine, type ExecutionChoice, GUARD, GUARD_BUT_PUSH, header, isOwnChange, onlyLocal, placed, theirPr, where, type Placed } from "./fix-handoff";
+import { detachedState, homeShort, mainThreadState } from "./feature-review";
 import { diffFilesHead } from "./env-diff";
 import { pruneDiffs } from "./feedback-view";
 import { machineStatus } from "./machines";
@@ -24,7 +24,8 @@ import { inlineCode } from "./untrusted";
 import { isFixer, usesFixer } from "../lib/fixer";
 import { failed, type EventListeners, type RpcHandlers, type ServeDeps } from "./server-modules";
 import { ONLY_WITH_THESE_TOOLS } from "./review-agent-tools";
-import { settleFixes } from "./fix-tally";
+import { draftsOut, settleFixes } from "./fix-tally";
+import { commentsOut, reported } from "../lib/fixes";
 import { fixerBranchLine, fixerBrief, fixerFailed, fixerPlace, forkFixer, githubItems, itemText, UNTRUSTED_NOTE, type FixerPlace } from "./own-pr";
 
 /** The thread a review's Sends go to, as the review shows it, and the machine it works on when that's known. */
@@ -48,6 +49,8 @@ export interface Warned { ok: false; warning: string; offers: Offer[]; freshWher
 export interface FixerChoice { why: "archived" | "deleted" | "none" | "folder-gone"; thread: string | null; machine: string | null; folder?: string; note?: string }
 /** Your choices for a Send: past the warning (`force`), and where it goes when its main thread can't take it (`thread`). */
 export interface Choices { force?: boolean; thread?: "unarchive" | "fresh" | "fork" }
+/** Past the Choices a page offers: always a fresh thread, as Fix in a new thread starts; who links it; and on what it runs. */
+interface Starting { startNew?: boolean; setBy?: MainThread["setBy"]; choice?: ExecutionChoice }
 /** What you add to a Send: your own message, and whether the draft's summary goes too. */
 export interface SendExtras { message?: string; includeSummary?: boolean }
 /** A Send that went: where, whether it waits for the thread's turn to end, its number and the ids of its comments. */
@@ -67,11 +70,11 @@ const threadTitle = (thread: Pick<Thread, "title" | "titleFallback">) => thread.
 const error = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
 /**
- * The id of the thread a review's Sends go to: its main thread, or for a review from before 1.8.0, the thread bb review
- * ran in. Never one of this plugin's own agents.
+ * The id of the thread a review's Sends go to: its main thread, only (opening a review isn't linking it; a review from
+ * before 1.8.0 was given one at start, adoptSourceThreads). Never one of this plugin's own agents.
  */
 async function recipientOf(tx: AsyncStore, review: ReviewMeta): Promise<string | null> {
-  const threadId = review.mainThread?.threadId ?? review.sourceThreadId;
+  const threadId = review.mainThread?.threadId;
   return !threadId || await assistantReview(tx, threadId) || await tx.generationOf(threadId) ? null : threadId;
 }
 
@@ -186,7 +189,7 @@ type Route = { to: { threadId: string; title: string | null; environmentId: stri
  * offers a fixer: a fresh thread at its head, or a fork of the thread that wrote it. An approval (`spawn` false) starts
  * no thread: where a Send would, it offers to record the approval anyway. Throws when there's nowhere to send.
  */
-async function route(deps: Deps, review: ReviewMeta, own: boolean, notes: string[], { force, thread: choice }: Choices, spawn = true): Promise<Route | Warned> {
+async function route(deps: Deps, review: ReviewMeta, own: boolean, notes: string[], { force, thread: choice, startNew }: Choices & Starting, spawn = true): Promise<Route | Warned> {
   const { bb, store } = deps;
   const said = force ? [] : [...own ? [] : [theirPr(review)], ...notes];
   const offers: Offer[] = [];
@@ -216,7 +219,10 @@ async function route(deps: Deps, review: ReviewMeta, own: boolean, notes: string
   const threadId = await store.exclusive((tx) => recipientOf(tx, review));
   const unsent = "so no thread gets your approval. Send anyway records it.";
   let routed: Route;
-  if (folderGone(review)) {
+  if (startNew && spawn) {
+    // A new thread whatever the main thread's state: the old one is kept, as an implementer.
+    routed = await freshRoute();
+  } else if (folderGone(review)) {
     const { path, machine } = review.feature!;
     const lost = `BB removed the folder ${homeShort(path)} on ${machine}, and any uncommitted work in it`;
     if (!spawn) {
@@ -231,7 +237,7 @@ async function route(deps: Deps, review: ReviewMeta, own: boolean, notes: string
     if (!startsFresh) await offerFresh("No thread is working on this PR.", "none");
     routed = await freshRoute();
   } else {
-    if (!threadId) throw new Error("This review has no main thread to send to. Run bb review in the thread working on the change, or use Fix in a new thread.");
+    if (!threadId) throw new Error(`This review has no main thread to send to. Link one with \`bb review thread set ${review.targetKey} <thread-id|self>\`, start one with \`bb review thread new ${review.targetKey}\`, or use Fix in a new thread.`);
     const { thread, state } = await readRecipient(bb, threadId);
     if (unsettled(review, thread)) await settleFolder(deps, review.targetKey, thread!);
     const title = thread ? threadTitle(thread) : null;
@@ -286,7 +292,7 @@ const newWorktree = (shown: Placed, from: string) => ({
  * Send `text` on its route: to the thread after its turn if it's busy, unarchived first, or as a fresh thread's first
  * message; for an approval with no thread to tell, nowhere: it's only recorded.
  */
-async function go(deps: Deps, review: Placed, routed: Route, text: string): Promise<{ threadId: string; title: string | null; delivery: "sent" | "queued"; queued?: string; fresh?: Pick<Thread, "id" | "environmentId">; forked?: true; recorded?: true }> {
+async function go(deps: Deps, review: Placed, routed: Route, text: string, { setBy = "picker", choice = {}, brief }: Starting & { brief?: string } = {}): Promise<{ threadId: string; title: string | null; delivery: "sent" | "queued"; queued?: string; fresh?: Pick<Thread, "id" | "environmentId">; forked?: true; recorded?: true; execution?: MainThread["execution"] }> {
   const { bb, store } = deps;
   if ("none" in routed) return { ...routed.none, delivery: "sent", recorded: true };
   if ("fixer" in routed && routed.fork) {
@@ -294,7 +300,7 @@ async function go(deps: Deps, review: Placed, routed: Route, text: string): Prom
     const forked = await forkFixer(bb, review, routed.fixer, text, async (thread) => {
       await store.exclusive(async (tx) => {
         const now = await tx.getReview(review.targetKey);
-        if (now) await tx.setLifecycle(review.targetKey, mainThreadState(now, thread, Date.now(), "forked", { sha: routed.fixer.sha, at: Date.now() }));
+        if (now) await tx.setLifecycle(review.targetKey, mainThreadState(now, thread, Date.now(), "forked", { sha: routed.fixer.sha, at: Date.now() }, { setBy, ...brief ? { brief } : {} }));
       });
       deps.changed(review.targetKey);
     });
@@ -302,13 +308,14 @@ async function go(deps: Deps, review: Placed, routed: Route, text: string): Prom
   }
   if ("fresh" in routed || "fixer" in routed) {
     if (!review.projectId) throw new Error("This review has no project to start a thread in; re-run `bb review` inside a project.");
-    const execution = await fixerExecution(bb, store, review.projectId);
+    // The Implementation agent, or the call's own choice, never the review agent's.
+    const execution = await implementationExecution(bb, store, review.projectId, choice);
     const title = fixerTitle(review);
     // A fixer has no parent thread, so it notifies as yours do, and nothing ends it but you.
-    const environment = "fixer" in routed ? routed.fixer.environment : routed.fresh.environment;
+    const environment = onMachine("fixer" in routed ? routed.fixer.environment : routed.fresh.environment, execution.hostId);
     try {
-      const thread = await bb.sdk.threads.spawn({ projectId: review.projectId, environment, prompt: text, title, ...execution });
-      return { threadId: thread.id, title: threadTitle(thread) ?? title, delivery: "sent", fresh: thread };
+      const thread = await bb.sdk.threads.spawn({ projectId: review.projectId, environment, prompt: text, title, ...execution.spawn });
+      return { threadId: thread.id, title: threadTitle(thread) ?? title, delivery: "sent", fresh: thread, ...execution.execution ? { execution: execution.execution } : {} };
     } catch (failure) {
       throw "fixer" in routed ? fixerFailed(review, routed.fixer, "Couldn’t start the thread", failure) : new Error(`Couldn’t start the thread: ${error(failure)}`);
     }
@@ -342,7 +349,7 @@ const isPatch = (patch: string) => /^(diff --git |--- )/m.test(patch) && /^\+\+\
  * author's, with an id of its own, kept in `threadSends`. With no thread working on a PR, the Send briefs a fixer
  * (src/own-pr.ts). The draft is otherwise as it was.
  */
-export async function send(deps: Deps, targetKey: string, picked: readonly CommentLocation[], add: SendExtras & Choices & { letPush?: boolean; patch?: string; github?: readonly string[] } = {}): Promise<Sent | Warned> {
+export async function send(deps: Deps, targetKey: string, picked: readonly CommentLocation[], add: SendExtras & Choices & Starting & { letPush?: boolean; patch?: string; github?: readonly string[] } = {}): Promise<Sent | Warned> {
   const { bb, store } = deps;
   // A comment Submit is posting now can't go to the thread too.
   if (deps.submitReview?.submitting(targetKey)) throw new Error("Submitting this review; try again in a moment.");
@@ -442,7 +449,7 @@ export async function send(deps: Deps, targetKey: string, picked: readonly Comme
       return { comments: named, items: items.map((item, i) => ({ githubId: githubId(item), id: itemIds[i] })), skipped: github.length - items.length, keptLocal, patch, local, files, text };
     });
     if (!composed) throw new Error(github.length && !picked.length ? `${github.length === 1 ? "That comment is" : "Those comments are"} no longer on GitHub as the review last read it, so there's nothing to send.` : "Those comments are no longer in the draft.");
-    const went = await go(deps, shown, routed, composed.text);
+    const went = await go(deps, shown, routed, composed.text, add);
     const n = await store.exclusive(async (tx) => {
       const now = (await tx.getReview(targetKey)) ?? review;
       const n = Math.max(0, ...(now.sends ?? []).map((entry) => entry.n)) + 1;
@@ -465,7 +472,7 @@ export async function send(deps: Deps, targetKey: string, picked: readonly Comme
         // The comments supersede an approval sent before them.
         approvalSent: null,
         // A fork is the main thread already.
-        ...went.fresh && now.mainThread?.threadId !== went.fresh.id ? mainThreadState(now, went.fresh, at, went.forked ? "forked" : "fresh", "fixer" in routed ? { sha: routed.fixer.sha, at } : undefined) : {},
+        ...went.fresh && now.mainThread?.threadId !== went.fresh.id ? mainThreadState(now, went.fresh, at, went.forked ? "forked" : "fresh", "fixer" in routed ? { sha: routed.fixer.sha, at } : undefined, { setBy: add.setBy ?? "picker", ...went.execution ? { execution: went.execution } : {} }) : {},
       });
       await settleFixes(tx, targetKey);
       await pruneDiffs(tx, (await tx.getReview(targetKey))!);
@@ -546,66 +553,218 @@ export async function endOutlivedApprovals(store: AsyncStore): Promise<string[]>
   });
 }
 
-/** Send to `threadId` from now on, one working in the review's folder while it's there: not archived, and not one of this plugin's agents. */
-export async function setMainThread(deps: Deps, targetKey: string, threadId: string): Promise<{ ok: boolean; error?: string }> {
+/** Send to `threadId` from now on, one working in the review's folder while it's there: not archived, and not one of this plugin's agents. Each refusal names what to do next. */
+export async function setMainThread(deps: Deps, targetKey: string, threadId: string, setBy: NonNullable<MainThread["setBy"]> = "picker"): Promise<{ ok: boolean; error?: string }> {
   const { bb, store } = deps;
   const review = await store.getReview(targetKey);
   if (!review) return { ok: false, error: "This review no longer exists." };
   const { thread, state } = await readRecipient(bb, threadId).catch(() => ({ thread: null, state: "unread" as const }));
   if (state === "unread") return { ok: false, error: "Couldn’t read that thread from BB. Try again in a moment." };
-  if (!thread || state === "gone") return { ok: false, error: "That thread was deleted. Choose another." };
-  if (state === "archived") return { ok: false, error: `${threadTitle(thread) ?? "That thread"} is archived. Unarchive it in BB first, or choose another.` };
+  if (!thread || state === "gone") return { ok: false, error: `That thread was deleted. Choose another, or start one with \`bb review thread new ${targetKey}\`.` };
+  if (state === "archived") return { ok: false, error: `${threadTitle(thread) ?? "That thread"} is archived. Unarchive it first (\`bb thread unarchive ${threadId}\`), or choose another.` };
   // A review's agents and guide writers are hidden; a fix thread the plugin started is yours to send to.
   if (thread.visibility === "hidden" || await store.exclusive(async (tx) => !!await assistantReview(tx, threadId) || !!await tx.generationOf(threadId))) {
     return { ok: false, error: "That thread is one of Code Review Workspace’s agents. Choose a thread working on the change." };
   }
-  if (review.feature && !review.feature.folderGone && !usesFixer(review) && thread.environmentId !== review.feature.environmentId) return { ok: false, error: `That thread works in another folder. Choose one working in ${homeShort(review.feature.path)}.` };
+  if (review.feature && !review.feature.folderGone && !usesFixer(review) && thread.environmentId !== review.feature.environmentId) {
+    const { environmentId, path } = review.feature;
+    return { ok: false, error: `That thread works in another folder. Choose one working in ${homeShort(path)}: start one there with \`bb review thread new ${targetKey}\`, or with \`bb thread spawn --environment ${environmentId}\` and then \`bb review thread set ${targetKey} <thread-id>\`.` };
+  }
   await store.exclusive(async (tx) => {
     const now = await tx.getReview(targetKey);
     if (!now || now.mainThread?.threadId === threadId) return;
     // A fixer chosen again stays one: its record and branch go with it.
     const before = recordOf(now, threadId);
-    const state = before && isFixer(before) ? mainThreadState(now, thread, Date.now(), before.origin, before.fixer) : mainThreadState(now, thread, Date.now());
+    const state = before && isFixer(before) ? mainThreadState(now, thread, Date.now(), before.origin, before.fixer, { setBy }) : mainThreadState(now, thread, Date.now(), "adopted", undefined, { setBy });
     await tx.setLifecycle(targetKey, before?.branch && state.mainThread ? { ...state, mainThread: { ...state.mainThread, branch: before.branch } } : state);
   });
   deps.changed(targetKey);
   return { ok: true };
 }
 
+/** Leave the review with no main thread: the one it had is kept, unarchived, among its implementers. */
+export async function detachMainThread(deps: Deps, targetKey: string): Promise<{ ok: boolean; error?: string }> {
+  const detached = await deps.store.exclusive(async (tx) => {
+    const now = await tx.getReview(targetKey);
+    if (!now) return "This review no longer exists.";
+    if (!now.mainThread) return `This review has no main thread to detach. Link one with \`bb review thread set ${targetKey} <thread-id|self>\`.`;
+    await tx.setLifecycle(targetKey, detachedState(now, Date.now()));
+    return null;
+  });
+  if (detached) return { ok: false, error: detached };
+  deps.changed(targetKey);
+  return { ok: true };
+}
+
+/** What starting an implementation thread may say and choose: its brief, its agent, a fork of the thread before, and the open comments. */
+export interface StartOptions { brief?: string; choice?: ExecutionChoice; fork?: boolean; withOpenComments?: boolean; setBy?: NonNullable<MainThread["setBy"]> }
+export type Started = { ok: true; threadId: string; title: string | null; environmentId: string | null; machine: string | null; delivery: "sent" | "queued" } | { ok: false; error: string };
+
+/** The ids of the comments out with `threadId`, not yet reported, by Send: what a thread that takes over from it inherits. */
+async function openWith(tx: AsyncStore, review: ReviewMeta, threadId: string): Promise<string[]> {
+  const waiting = new Set((review.sends ?? []).filter((send) => send.threadId === threadId && send.readyAt === undefined).map((send) => send.n));
+  if (!waiting.size) return [];
+  const out = commentsOut(await draftsOut(tx, review), review.threadSends);
+  return out.filter((comment) => waiting.has(comment.sendN) && !reported(comment.claim)).map((comment) => comment.id);
+}
+
 /**
- * Start a fresh thread to be the review's main thread, in its folder (or from its branch in a new worktree, the folder
- * gone; or in its project), told what it's for: your Sends come there.
+ * Start a thread to be the review's main thread, where a fresh one goes (its folder, a new worktree from its branch once
+ * the folder's gone, or on a PR with no folder, a fixer at its head; else its project), told what it's for: `brief`,
+ * and with a main thread already, a handoff naming it and the comments out with it, which move to the new thread so it
+ * reports on them. `fork` forks that thread instead, which keeps what it knows. The thread before stays, unarchived, an
+ * implementer. `withOpenComments` sends the draft's open comments with it, as a Send. It runs on the Implementation
+ * agent, else the project's defaults, or what `choice` says.
  */
-export async function startMainThread(deps: Deps, targetKey: string): Promise<{ ok: boolean; error?: string }> {
+export async function startMainThread(deps: Deps, targetKey: string, options: StartOptions = {}): Promise<Started> {
   const { bb, store } = deps;
+  const { brief, choice = {}, fork = false, withOpenComments = false, setBy = "picker" } = options;
   await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) return { ok: false, error: "This review no longer exists." };
   const fresh = freshPlace(review);
+  if (choice.hostId && fresh.environment?.type === "reuse" && choice.hostId !== review.feature?.hostId) {
+    return { ok: false, error: `This review's folder is on ${review.feature!.machine}, so its thread runs there. Leave out --machine.` };
+  }
+  const old = await store.exclusive(async (tx) => {
+    const id = await recipientOf(tx, review);
+    return id ? { threadId: id, inherits: await openWith(tx, review, id) } : null;
+  });
+  const oldTitle = old ? await bb.sdk.threads.get({ threadId: old.threadId }).then(threadTitle, () => null) : null;
   const placedNow = await placed(bb, store, review);
   const moved = fresh.from ? newWorktree(placedNow, fresh.from) : null;
   const shown = moved?.shown ?? placedNow;
-  const told = "You're this review's main thread now: I'll send my comments here, each with an id and how to report on it.";
+  const letPush = review.letPush ?? false;
+  const told = old
+    ? `You take over from @thread:${old.threadId} as this review's implementation thread: I'll send my comments here, each with an id and how to report on it.`
+    : "You're this review's main thread now: I'll send my comments here, each with an id and how to report on it.";
+  const handoff = [
+    ...old?.inherits.length ? [`These comments I sent it are yours now, to fix and report on: ${old.inherits.join(", ")}. Read them in @thread:${old.threadId}.`] : [],
+    ...brief?.trim() ? [brief.trim()] : [],
+  ];
   let went: Awaited<ReturnType<typeof go>>;
   let fixer: FixerPlace | null = null;
+  let ids: string[] = [];
   try {
     // A PR with no folder of its own gets a fixer at its head.
     fixer = usesFixer(review) ? await fixerPlace(bb, store, review) : null;
-    const letPush = review.letPush ?? false;
-    const text = fixer
-      ? [fixerBrief(shown, fixer, { lead: told, intent: (await store.getGuide(targetKey))?.intent, forked: false, own: await isOwnChange(review), letPush }), letPush ? GUARD_BUT_PUSH : GUARD].join("\n\n")
-      : [`${header(shown)}\n${told}`, moved?.branch ?? (fresh.environment?.type === "reuse" ? await folderBranchLine(bb, review) : null) ?? branchLine(shown), letPush ? GUARD_BUT_PUSH : GUARD].join("\n\n");
-    went = await go(deps, shown, fixer ? { fixer, fork: false } : { fresh }, text);
+    if (fork && !old && !fixer?.original) return { ok: false, error: `There's no thread to fork: this review has no main thread. Leave out --fork for a fresh thread.` };
+    if (withOpenComments) {
+      const open = (await store.getDraft(targetKey)).comments.filter((comment) => (!comment.state || comment.state === "open") && comment.file);
+      if (!open.length) return { ok: false, error: "The draft has no open comments to send. Leave out --with-open-comments." };
+      if (fork) return { ok: false, error: "--fork and --with-open-comments don't go together: fork it, then Send the comments to it." };
+      const sent = await send(deps, targetKey, open, { message: [told, ...handoff].join("\n\n"), force: true, startNew: true, setBy, choice });
+      if (!sent.ok) return { ok: false, error: sent.warning };
+      ids = sent.ids;
+      const now = await store.getReview(targetKey);
+      went = { threadId: sent.threadId, title: sent.title, delivery: sent.delivery, fresh: { id: sent.threadId, environmentId: now?.mainThread?.threadId === sent.threadId ? now.mainThread.environmentId : null } };
+    } else {
+      const lead = fixer
+        ? fixerBrief(shown, fork && old ? { ...fixer, original: { threadId: old.threadId, title: oldTitle } } : fixer, { lead: told, intent: (await store.getGuide(targetKey))?.intent, forked: fork, own: await isOwnChange(review), letPush })
+        : [`${header(shown)}\n${told}`, moved?.branch ?? (fresh.environment?.type === "reuse" ? await folderBranchLine(bb, review) : null) ?? branchLine(shown)].join("\n\n");
+      const text = [lead, ...handoff, letPush ? GUARD_BUT_PUSH : GUARD, ...old?.inherits.length ? [REPORT] : []].join("\n\n");
+      if (fork && !fixer) went = await forkInPlace(deps, shown, old!.threadId, oldTitle, fresh, text, { setBy, ...brief ? { brief } : {} });
+      else went = await go(deps, shown, fixer ? { fixer: fork && old ? { ...fixer, original: { threadId: old.threadId, title: oldTitle } } : fixer, fork } : { fresh }, text, { setBy, choice, ...brief ? { brief } : {} });
+    }
   } catch (failure) {
     return { ok: false, error: error(failure) };
   }
+  const threadId = went.threadId;
   await store.exclusive(async (tx) => {
     const now = await tx.getReview(targetKey);
-    if (now && went.fresh) await tx.setLifecycle(targetKey, mainThreadState(now, went.fresh, Date.now(), "fresh", fixer ? { sha: fixer.sha, at: Date.now() } : undefined));
+    if (!now || !went.fresh) return;
+    const at = Date.now();
+    const made = { setBy, ...brief?.trim() ? { brief: brief.trim() } : {}, ...went.execution ? { execution: went.execution } : {} };
+    const state = now.mainThread?.threadId === threadId
+      ? { mainThread: { ...now.mainThread, ...made } }
+      : mainThreadState(now, went.fresh, at, fork ? "forked" : "fresh", fixer ? { sha: fixer.sha, at } : undefined, made);
+    // The comments out with the thread before go with the handoff: the new one reports on them, and ready finishes them.
+    const inherits = old?.threadId;
+    const sends = inherits ? (now.sends ?? []).map((entry) => entry.threadId === inherits && entry.readyAt === undefined ? { ...entry, threadId } : entry) : now.sends;
+    await tx.setLifecycle(targetKey, { ...state, ...sends ? { sends } : {} });
   });
   if (went.fresh) await settleFolder(deps, targetKey, went.fresh);
   deps.changed(targetKey);
-  return { ok: true };
+  const link = await mainThreadLink(deps, targetKey).catch(() => null);
+  const environmentId = (await store.getReview(targetKey))?.mainThread?.environmentId ?? went.fresh?.environmentId ?? null;
+  return { ok: true, threadId, title: went.title, environmentId, machine: link?.threadId === threadId ? link.machine ?? null : null, delivery: went.delivery };
+}
+
+/**
+ * Fork `sourceThreadId` where a fresh thread for a review with a folder goes, as forkFixer does a PR's, then send it
+ * `text`; the fork is the main thread once it's made, so a send that fails leaves the next Send going to it.
+ */
+async function forkInPlace(deps: Deps, review: Placed, sourceThreadId: string, sourceTitle: string | null, fresh: Fresh, text: string, made: Pick<MainThread, "setBy" | "brief">): Promise<Awaited<ReturnType<typeof go>>> {
+  const { bb, store } = deps;
+  const title = fixerTitle(review);
+  let thread: Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["fork"]>>;
+  try {
+    thread = await bb.sdk.threads.fork({ sourceThreadId, environment: fresh.environment, title });
+  } catch (failure) {
+    throw new Error(`Couldn’t fork ${sourceTitle ?? "the main thread"}: ${error(failure)}. Leave out --fork for a fresh thread.`);
+  }
+  await store.exclusive(async (tx) => {
+    const now = await tx.getReview(review.targetKey);
+    if (now) await tx.setLifecycle(review.targetKey, mainThreadState(now, thread, Date.now(), "forked", undefined, made));
+  });
+  try {
+    const sent = await bb.sdk.threads.send({ threadId: thread.id, mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }] });
+    const queued = sent?.delivery === "queued" ? sent.queuedMessage?.id : undefined;
+    return { threadId: thread.id, title: threadTitle(thread) ?? title, delivery: queued ? "queued" : "sent", ...queued ? { queued } : {}, fresh: thread, forked: true };
+  } catch (failure) {
+    throw new Error(`Forked ${sourceTitle ?? "the main thread"} as ${threadTitle(thread) ?? title}, now the main thread, but couldn’t send it its brief: ${error(failure)}. Send it with \`bb thread tell ${thread.id}\`.`);
+  }
+}
+
+/** A message that didn't go: why, and with `offers`, what the same call with force does. */
+export type MessageWarned = { ok: false; warning: string; offers: Array<"anyway" | "start"> };
+
+/**
+ * Send free text to the review's main thread, after its turn if it's busy: no comment needed, and nothing to report on.
+ * With no main thread, or one archived or deleted, it warns, offering a new one; someone else's PR warns first, and
+ * `force` sends.
+ */
+export async function sendMessage(deps: Deps, targetKey: string, text: string, force = false): Promise<{ ok: true; delivery: "sent" | "queued"; threadId: string; title: string | null } | MessageWarned> {
+  const { bb, store } = deps;
+  const review = await store.getReview(targetKey);
+  if (!review) throw new Error("This review no longer exists.");
+  if (!text.trim()) throw new Error("The message is empty.");
+  const threadId = await store.exclusive((tx) => recipientOf(tx, review));
+  const start = `Start one with \`bb review thread new ${targetKey} --brief …\`, or link one with \`bb review thread set ${targetKey} <thread-id>\`.`;
+  if (!threadId) return { ok: false, warning: `This review has no main thread to tell. ${start}`, offers: ["start"] };
+  const { thread, state } = await readRecipient(bb, threadId);
+  const title = thread ? threadTitle(thread) : null;
+  if (state === "gone") return { ok: false, warning: `${title ?? "The main thread"} was deleted. ${start}`, offers: ["start"] };
+  if (state === "archived") return { ok: false, warning: `${title ?? "The main thread"} is archived. Unarchive it (\`bb thread unarchive ${threadId}\`), or start a new one: ${start}`, offers: ["start"] };
+  if (!force && !(await isOwnChange(review) || toJoinedFolder(review))) return { ok: false, warning: theirPr(review), offers: ["anyway"] };
+  const shown = await placed(bb, store, review);
+  const went = await go(deps, shown, { to: { threadId, title, environmentId: thread?.environmentId ?? null } }, `${header(shown)}\n${text.trim()}`);
+  return { ok: true, delivery: went.delivery, threadId, title };
+}
+
+/**
+ * Reviews from before 1.18.0 whose comments went to the thread `bb review` ran in keep it: once, each review with that
+ * thread and no main thread gets it as its main thread, adopted by bb review. Returns the reviews it linked.
+ */
+export async function adoptSourceThreads(bb: BbPluginApi, store: AsyncStore): Promise<string[]> {
+  const DONE = "adopted-source-threads";
+  if (await bb.storage.kv.get<boolean>(DONE)) return [];
+  const candidates = (await store.listReviews()).filter((review) => review.sourceThreadId && !review.mainThread && !review.mergedInto);
+  const linked: string[] = [];
+  for (const review of candidates) {
+    const threadId = review.sourceThreadId!;
+    const thread = await bb.sdk.threads.get({ threadId }).catch(() => null);
+    const done = await store.exclusive(async (tx) => {
+      const now = await tx.getReview(review.targetKey);
+      if (!now || now.mainThread || now.sourceThreadId !== threadId || await assistantReview(tx, threadId) || await tx.generationOf(threadId)) return false;
+      const at = now.sourceThreadAt ?? Date.now();
+      await tx.setLifecycle(review.targetKey, { mainThread: { threadId, environmentId: thread?.environmentId ?? null, origin: "adopted", since: at, setBy: "bb review" } });
+      return true;
+    });
+    if (done) linked.push(review.targetKey);
+  }
+  await bb.storage.kv.set(DONE, true);
+  return linked;
 }
 
 /**
