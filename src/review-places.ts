@@ -6,6 +6,7 @@ import { distinguish, reviewIdentity, type ReviewIdentity, type ReviewPlace } fr
 import { machineStatus } from "./machines";
 import type { ReviewMeta } from "./store";
 import type { AsyncStore } from "./store-queue";
+import { runGh } from "./gh";
 
 /** What bb says that a local review's place needs: each project's repository, and the bb server's name. */
 export interface PlaceFacts { repos: ReadonlyMap<string, string>; machine?: string }
@@ -78,26 +79,50 @@ export function identityIn(facts: PlaceFacts, reviews: readonly ReviewMeta[], re
 
 /** A project as bb lists it, with its checkouts. */
 interface RepoProject { id: string; sources: Array<{ hostId: string; path: string; isDefault: boolean }> }
-const repoProjects = new WeakMap<BbPluginApi, { at: number; projects: Promise<Array<RepoProject & { repo: string | null }>> }>();
+const repoProjects = new WeakMap<BbPluginApi, { at: number; projects: Promise<Array<RepoProject & { repo: string | null; url: string | null }>> }>();
+
+/** Each GitHub remote's repo by its name now, as GitHub redirects a renamed one: for the process's life, failures too. */
+const canonical = new Map<string, Promise<string | null>>();
+/** Remotes looked up at once. */
+const CANONICAL_BATCH = 4;
+const isGithub = (url: string | null | undefined) => !!url && /github\.com[/:]/i.test(url);
+
+/** `repo`'s name on GitHub now, `owner/name`; null when gh can't say. */
+function canonicalRepo(repo: string): Promise<string | null> {
+  const key = repo.toLowerCase();
+  let found = canonical.get(key);
+  if (!found) {
+    found = runGh(["api", `repos/${repo}`, "--jq", ".full_name"]).then((r) => r.code === 0 && /^[^/\s]+\/[^/\s]+$/.test(r.stdout.trim()) ? r.stdout.trim() : null, () => null);
+    canonical.set(key, found);
+  }
+  return found;
+}
 
 /**
  * The BB project of a PR's repo, `owner/name`: the one whose remote names it, one with a checkout first, then the
- * lowest id. Null when none does, or bb can't list them.
+ * lowest id; with none, one whose GitHub remote names the repo under an older name, as GitHub redirects a renamed one.
+ * Null when none does, or bb can't list them.
  */
 export async function repoProject(bb: BbPluginApi, repo: string | null | undefined): Promise<RepoProject | null> {
   if (!repo) return null;
   let cached = repoProjects.get(bb);
   if (!cached || Date.now() - cached.at >= FRESH_MS) {
     const projects = answer(async () => (await bb.sdk.projects.list({ includePersonal: true })).map((project) => ({
-      id: project.id, repo: remoteRepo(project.gitRemoteUrl), sources: (project as { sources?: RepoProject["sources"] }).sources ?? [],
+      id: project.id, repo: remoteRepo(project.gitRemoteUrl), url: project.gitRemoteUrl, sources: (project as { sources?: RepoProject["sources"] }).sources ?? [],
     })), null);
     // A list bb couldn't give is asked for again next time.
     const kept = { at: Date.now(), projects: projects.then((list) => { if (!list) repoProjects.delete(bb); return list ?? []; }) };
     repoProjects.set(bb, cached = kept);
   }
-  const found = (await cached.projects).filter((project) => project.repo?.toLowerCase() === repo.toLowerCase())
-    .sort((a, b) => Number(b.sources.length > 0) - Number(a.sources.length > 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return found[0] ?? null;
+  const projects = await cached.projects;
+  const best = (found: typeof projects) => found.sort((a, b) => Number(b.sources.length > 0) - Number(a.sources.length > 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0] ?? null;
+  const direct = best(projects.filter((project) => project.repo?.toLowerCase() === repo.toLowerCase()));
+  if (direct) return direct;
+  // A miss: each GitHub remote by its name now, a few at a time.
+  const github = projects.filter((project) => project.repo && isGithub(project.url));
+  const names: Array<string | null> = [];
+  for (let i = 0; i < github.length; i += CANONICAL_BATCH) names.push(...await Promise.all(github.slice(i, i + CANONICAL_BATCH).map((project) => canonicalRepo(project.repo!))));
+  return best(github.filter((_, n) => names[n]?.toLowerCase() === repo.toLowerCase()));
 }
 
 /**
