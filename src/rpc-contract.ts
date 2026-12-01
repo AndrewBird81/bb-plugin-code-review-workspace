@@ -112,6 +112,16 @@ const draftOutput = z.object({
   checks: z.record(z.string(), z.object({ verdict: z.enum(["addressed", "partial", "not_addressed", "disputed", "unclear", "deferred"]), evidence: z.string() })).optional(),
 });
 
+/** A thread the main-thread picker lists (searchThreads). */
+const foundThread = z.object({
+  id: z.string(), title: z.string().nullable(), project: z.string().nullable(), projectId: z.string(), folder: z.string().nullable(),
+  machine: z.string().nullable(), status: z.string(), archived: z.boolean(),
+  /** With targetKey: the review's main thread ("main") or one before it ("before"), whatever its project; else null. */
+  linked: z.enum(["main", "before"]).nullable().optional(),
+  /** With targetKey: it works in the review's folder, or on its branch. */
+  here: z.boolean().optional(),
+});
+
 export const rpcContract = defineRpcContract({
   ...releaseRpc,
   /** missingScopes: the scopes posting needs that gh's token lacks; "unlisted" when GitHub didn't list them, as for a fine-grained token; null when it couldn't be asked. */
@@ -517,6 +527,8 @@ export const rpcContract = defineRpcContract({
         targetKey: z.string(), fresh: z.literal(true), brief: z.string().max(20_000).optional(), machine: z.string().max(200).optional().describe("A machine's host id."),
         provider: z.string().max(200).optional(), model: z.string().max(200).optional(), effort: z.string().max(200).optional(),
         fork: z.boolean().optional(), withOpenComments: z.boolean().optional(),
+        /** Let it push when done for this start, over the review's; the page saves it as the review's once it starts. */
+        letPush: z.boolean().optional(),
       }).strict(),
     ]),
     output: z.object({ ok: z.boolean(), error: z.string().optional(), threadId: z.string().optional() }),
@@ -546,16 +558,17 @@ export const rpcContract = defineRpcContract({
   },
   /** Threads to pick as the main thread: by query (BB's search), else the latest; the review's project's unless allProjects. */
   searchThreads: {
-    input: z.object({ query: z.string().max(500), includeArchived: z.boolean().optional(), allProjects: z.boolean().optional(), targetKey: z.string().optional() }).strict(),
+    input: z.object({
+      query: z.string().max(500), includeArchived: z.boolean().optional(), allProjects: z.boolean().optional(), targetKey: z.string().optional(),
+      /**
+       * The picker's groups, each capped on its own, in one call: `near`, the review's own threads and its project's;
+       * `others`, other projects' (never the review's); `archived`, archived threads only. Given, `threads` is `near`'s.
+       */
+      groups: z.array(z.enum(["near", "others", "archived"])).max(3).optional(),
+    }).strict(),
     output: z.object({
-      threads: z.array(z.object({
-        id: z.string(), title: z.string().nullable(), project: z.string().nullable(), projectId: z.string(), folder: z.string().nullable(),
-        machine: z.string().nullable(), status: z.string(), archived: z.boolean(),
-        /** With targetKey: the review's main thread ("main") or one before it ("before"), whatever its project; else null. */
-        linked: z.enum(["main", "before"]).nullable().optional(),
-        /** With targetKey: it works in the review's folder, or on its branch. */
-        here: z.boolean().optional(),
-      })),
+      threads: z.array(foundThread),
+      groups: z.object({ near: z.array(foundThread).optional(), others: z.array(foundThread).optional(), archived: z.array(foundThread).optional() }).optional(),
     }),
   },
   /**

@@ -295,3 +295,44 @@ test("the page's New thread form is seeded from the review: a default brief, whe
     agent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low" }, openComments: 1, letPush: true, old: { threadId: "coder", title: "Coder" },
   });
 });
+
+test("the picker's groups come from one call, each capped on its own: Archived lists archived threads only, Other projects leaves out the review's project before the cap, and hidden or agent threads never show", async () => {
+  const s = setup();
+  await review(s.store, {});
+  await s.store.setGenerationWorker(KEY, await s.store.beginGeneration(KEY), "writer");
+  const row = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, titleFallback: null, projectId: "p1", environmentId: null, environmentHostId: "host_max", environmentBranchName: null, status: "idle", archivedAt: null, deletedAt: null, ...over });
+  const stub = (s.harness as any).sdk.stub;
+  // 60 active threads in the review's project, then a few elsewhere; 3 archived.
+  const mine = Array.from({ length: 60 }, (_, n) => row(`mine${n}`));
+  const elsewhere = [row("web1", { projectId: "p2" }), row("web2", { projectId: "p2" })];
+  const list = vi.fn(async ({ archived, projectId, limit }: { archived?: boolean; projectId?: string; limit: number }) => (archived
+    ? [row("old1", { archivedAt: 5 }), row("old2", { archivedAt: 6, projectId: "p2" }), row("agent-1", { archivedAt: 7 })]
+    : [...mine, ...elsewhere, row("hidden", { visibility: "hidden" }), row("agent-1"), row("writer")].filter((thread) => !projectId || thread.projectId === projectId)).slice(0, limit));
+  stub("threads.list", list);
+  stub("projects.list", async () => [{ id: "p1", name: "api" }, { id: "p2", name: "web" }]);
+  const { groups } = await s.module.handlers.searchThreads({ query: "", targetKey: KEY, groups: ["near", "others", "archived"] } as any);
+  const ids = (threads: any[] = []) => threads.map((thread) => thread.id);
+  expect(ids(groups!.near)).toHaveLength(50);
+  expect(ids(groups!.near).every((id) => id.startsWith("mine"))).toBe(true);
+  // Not crowded out by 60 of the review's own project's threads.
+  expect(ids(groups!.others)).toEqual(["web1", "web2"]);
+  expect(ids(groups!.archived)).toEqual(["old1", "old2"]);
+  // The plugin's own agents and hidden threads are never listed.
+  const every = [...ids(groups!.near), ...ids(groups!.others), ...ids(groups!.archived)];
+  for (const id of ["hidden", "agent-1", "writer"]) expect(every).not.toContain(id);
+  // Searching: active results feed near and others, archived ones only Archived, in the same one search.
+  const search = vi.fn(async () => ({ active: { results: [...mine, row("web1", { projectId: "p2" })].map((thread) => ({ thread })) }, archived: { results: [{ thread: row("old1", { archivedAt: 5 }) }] } }));
+  stub("threads.search", search);
+  const found = (await s.module.handlers.searchThreads({ query: "x", targetKey: KEY, groups: ["near", "others", "archived"] } as any)).groups!;
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(ids(found.near)).toHaveLength(50);
+  expect(ids(found.others)).toEqual(["web1"]);
+  expect(ids(found.archived)).toEqual(["old1"]);
+});
+
+test("a fresh start's Let it push holds for that start, from the page", async () => {
+  const s = setup();
+  await review(s.store, {});
+  expect(await s.loop.handlers.setMainThread({ targetKey: KEY, fresh: true, letPush: true } as any)).toMatchObject({ ok: true });
+  expect(s.spawns().at(-1).prompt).toContain("Don't open or update a PR, or change anything else on GitHub");
+});
