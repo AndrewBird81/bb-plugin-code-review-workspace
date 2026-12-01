@@ -184,7 +184,10 @@ test("a folder's review's Overview has its base and branch, and its id without t
   const slot = await render("br-1", { "br-1": { kind: "ref", gitRef: feature.branch, title: "Snooze flaky checks", status: "ready", createdAt: 1, feature, place: { repo: "flosports/web", machine: "MaxBook", path: feature.path, folder: "web-wt" } } });
   const main = within(await slot.findByRole("main", { name: /^Review: Local review of snooze-checks/ }));
   const hero = within(main.getByRole("heading", { level: 2, name: "Snooze flaky checks" }).closest("header")!);
-  for (const fact of ["Local", "MaxBook", "~/src/web-wt", "web:snooze-checks", "release/2", "snooze-checks", "snooze-checks into release/2"]) expect(hero.getByText(fact), fact).toBeTruthy();
+  for (const fact of ["Local", "MaxBook", "~/src/web-wt", "web:snooze-checks", "snooze-checks", "snooze-checks into release/2"]) expect(hero.getByText(fact), fact).toBeTruthy();
+  // Its base in the range, and again in the base chip, which says where it came from.
+  expect(hero.getAllByText("release/2")).toHaveLength(2);
+  expect(hero.getByRole("button", { name: "Diff base: release/2, automatic. Choose another" })).toBeTruthy();
   expect(hero.queryByText("web:snooze-checks (web-wt)")).toBeNull();
   slot.lifecycle.unmount();
 });
