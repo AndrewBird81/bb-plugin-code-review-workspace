@@ -53,6 +53,22 @@ test("bb review list gives a renamed review's name beside its title, quoted, and
   expect(json.find((row: any) => row.key === "pr-2")).not.toHaveProperty("name");
 });
 
+test("bb review list --json gives each review's main thread, null for none", async () => {
+  const { runListCommand } = await import("./list-command");
+  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace" });
+  await plugin(bb);
+  const store = testStore(bb);
+  await store.saveReview({ targetKey: "pr-1", kind: "pr", number: 1, repo: "acme/web", status: "ready", createdAt: 1 });
+  await store.saveReview({ targetKey: "pr-2", kind: "pr", number: 2, repo: "acme/web", status: "ready", createdAt: 2 });
+  // Opened from a thread, not linked: no main thread.
+  await store.setLifecycle("pr-2", { sourceThreadId: "opener" });
+  await store.setLifecycle("pr-1", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  const { reviews } = await harness.behavior.callRpc("listReviews", null) as any;
+  const json = JSON.parse(runListCommand(reviews, ["--json"]).stdout!).reviews;
+  expect(json.find((row: any) => row.key === "pr-1")).toMatchObject({ mainThreadId: "coder" });
+  expect(json.find((row: any) => row.key === "pr-2")).toMatchObject({ mainThreadId: null });
+});
+
 test("bb review list keeps a stack's reviews together, bottom first, where its first one is, as All reviews does", async () => {
   const { runListCommand } = await import("./list-command");
   const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace" });
