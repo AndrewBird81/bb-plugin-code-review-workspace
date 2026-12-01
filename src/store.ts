@@ -311,6 +311,15 @@ export interface FeatureReview {
   chosenBase?: string;
   /** The commit where the branch left `baseRef` when the stored diff was read (src/env-diff.ts): file reads take the diff's old side there. */
   mergeBaseRef?: string;
+  /** Where `baseRef` came from at the last read: the branch's PR, the base you chose, or the automatic one. */
+  baseFrom?: "pr" | "chosen" | "automatic";
+  /** Why the last read isn't against the base it names, as when that base is gone from the folder: what it shows instead. Null for none. */
+  baseNotice?: string | null;
+  /**
+   * The folder was on a detached HEAD, as a jj checkout always is: `branch` is the branch at its HEAD then, else
+   * "@detached", the folder itself. The review reads the folder while it's detached, whatever its HEAD.
+   */
+  detached?: boolean;
   /** The project's GitHub repo, owner/name, from its remote; null without one. The review's own `repo` means it's of a PR. */
   repo: string | null;
   /** The branch the folder is on instead of `branch`: the review is paused until it's back. */

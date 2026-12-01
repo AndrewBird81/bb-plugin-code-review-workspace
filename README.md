@@ -144,7 +144,7 @@ Ask the review agent, in **Ask agent**, and it does the work: replies, PR commen
 
 ### Hand fixes back to the agent that wrote the code
 
-Review a thread's work while it's still in its folder, on any machine: **Review changes**, above the thread's message box in BB, or `bb review` from the thread or any of its subagents. There's one review per folder and branch, uncommitted and new files included; when the code changes, it says so, with **Update**. Threads linked to a review get a **Review** tab beside their chat, with its comments and its agent.
+Review a thread's work while it's still in its folder, on any machine: **Review changes**, above the thread's message box in BB, or `bb review` from the thread or any of its subagents. There's one review per folder and branch (a detached HEAD or jj checkout too, by the branch at HEAD), uncommitted and new files included, and `bb review` prints what its diff is against; when the code changes, it says so, with **Update**. Threads linked to a review get a **Review** tab beside their chat, with its comments and its agent.
 
 ```sh
 bb review                            # this thread's folder, on any machine: one review per folder and branch

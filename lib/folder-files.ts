@@ -4,6 +4,9 @@ import type { SnapshotFiles } from "../src/store";
 /** A file kept out of the patch, and why: it looks like a secret, it's binary, or its diff is too large. */
 export type HiddenFile = SnapshotFiles["hidden"][number];
 
+/** The branch a detached folder's review is keyed by when no branch is at its HEAD: the folder itself. */
+export const DETACHED = "@detached";
+
 /** Untracked files with these names, in any case, stay out until included: `.env*`, `*.pem`, `*.key`, `credentials*`. */
 export function isSecretPath(path: string): boolean {
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).toLowerCase();

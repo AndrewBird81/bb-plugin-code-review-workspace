@@ -11,7 +11,7 @@ import type { AsyncStore } from "./store-queue";
 import { inlineCode, untrusted } from "./untrusted";
 import { reviewIdentity, threadLine, type ReviewPlace } from "../lib/review-identity";
 import { yoursByFolder } from "../lib/fixer";
-import { placeFacts, remoteRepo, reviewPlaces } from "./review-places";
+import { placeFacts, remoteRepo, reviewPlaces, settleProject } from "./review-places";
 
 /** A review with where its code is (src/review-places.ts), as its messages name it. */
 export type Placed = ReviewMeta & { place?: ReviewPlace | null };
@@ -193,6 +193,8 @@ export const onlyLocal = (kept: number, not: "sent" | "started", sendOn = true) 
  * stays as it is.
  */
 export async function startFixThread(bb: BbPluginApi, store: AsyncStore, targetKey: string, picked: readonly CommentLocation[], force = false): Promise<{ ok: true; threadId: string; title: string; keptLocal?: number } | { ok: false; warning: string; offers: ["anyway"] }> {
+  // A thread it starts starts in the PR's repo's project.
+  await settleProject(bb, store, targetKey);
   const review = await store.getReview(targetKey);
   if (!review) throw new Error("This review no longer exists.");
   if (!force && !(await isOwnChange(review))) return { ok: false, warning: `${theirPr(review)} Start a thread to fix it anyway?`, offers: ["anyway"] };

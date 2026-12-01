@@ -461,3 +461,63 @@ test("on your own PR, Submit after a Send of Dana's thread and review and one dr
   expect((await p.store.getDraft("pr-1")).comments).toEqual([expect.objectContaining({ line: 3, state: "sent" })]);
   runGh.mockImplementation(offline);
 });
+
+test("a fixer on a PR no thread worked on, with no folder and a project with no checkout, starts on the machine of the repo's own project's default checkout", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  // Opened from another project, which has no checkout; the repo's project has two, the default on host_repo.
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [
+    { id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] },
+    { id: "p_web", kind: "standard", gitRemoteUrl: "https://github.com/acme/web.git", sources: [{ hostId: "host_other", path: "/srv/web", isDefault: false }, { hostId: "host_repo", path: "/Users/me/src/web", isDefault: true }] },
+  ]);
+  expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" })).toMatchObject({ ok: true });
+  const [spawn] = p.calls("threads.spawn");
+  expect(spawn.environment).toEqual({ type: "host", hostId: "host_repo", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+});
+
+test("a fixer with no machine known anywhere is refused, naming the machines online, and BB is never asked for a host without one", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [{ id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] }]);
+  p.harness.sdk.stub("hosts.list", async () => [
+    { id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } },
+    { id: "host_air", name: "Air", status: "disconnected", lifecycle: { phase: "active" } },
+  ]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  const sent = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+  expect(sent).toEqual({ ok: false, error: expect.stringContaining("No machine is known for a thread on this PR") });
+  expect(sent.error).toContain("on one of MaxBook,");
+  expect(sent.error).not.toContain("Air");
+  expect(p.calls("threads.spawn")).toEqual([]);
+});
+
+test("a fixer that fails for another reason gives BB's words, not a fetch of the head commit", async () => {
+  const p = await ownPr();
+  p.harness.sdk.stub("threads.spawn", async () => { throw new Error("HTTP 400: hostId is required unless workspace.type is personal"); });
+  const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+  expect(failed).toEqual({ ok: false, error: "Couldn’t start the thread: HTTP 400: hostId is required unless workspace.type is personal." });
+});
+
+test("an existing PR's review opened from another project moves to its repo's project when it starts a thread, which starts there", async () => {
+  const p = await ownPr();
+  p.harness.sdk.stub("projects.list", async () => [
+    { id: "p1", kind: "personal", gitRemoteUrl: null, sources: [] },
+    { id: "p_web", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [{ hostId: "host_max", path: "/Users/me/src/web", isDefault: true }] },
+  ]);
+  expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" })).toMatchObject({ ok: true });
+  expect(p.calls("threads.spawn")[0]).toMatchObject({ projectId: "p_web" });
+  expect((await p.store.getReview("pr-1"))?.projectId).toBe("p_web");
+});
+
+test("a fixer BB can't start for a missing commit, in the words BB's managed worktree and git use, says how to fetch the head", async () => {
+  for (const words of [
+    `HTTP 500: git worktree add --no-track -B bb/fixes-for-web-12 /Users/me/.bb/worktrees/x ${SHA} failed: fatal: invalid reference: ${SHA}`,
+    `HTTP 500: fatal: Needed a single revision`,
+    `HTTP 404: commit ${SHA} not found`,
+  ]) {
+    const p = await ownPr();
+    p.harness.sdk.stub("threads.spawn", async () => { throw new Error(words); });
+    const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+    expect(failed.error, words).toContain("run `git fetch origin pull/12/head` in `~/src/web` on MaxBook");
+  }
+});

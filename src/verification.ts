@@ -248,7 +248,7 @@ export async function changesSinceSend(store: AsyncStore, readers: CodeReaders, 
  */
 async function codeNow(store: AsyncStore, { bb, run, git }: CodeReaders, review: ReviewMeta): Promise<{ patch: string; at?: string; hidden?: HiddenFile[] }> {
   if (review.feature && review.kind === "ref") {
-    const read = await readFeatureDiff(bb, review.feature, review.includeHidden ?? []);
+    const read = await readFeatureDiff(bb, review.feature, review.includeHidden ?? [], run);
     if (read.outcome !== "available") throw new Error(`Couldn't read the folder now, so what changed since the Send can't be told: ${read.message}`);
     return { patch: read.patch, hidden: read.hidden };
   }

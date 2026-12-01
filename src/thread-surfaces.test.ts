@@ -1,6 +1,9 @@
 // BB's thread pages: Review changes starts or opens a folder's review, as bb review with no arguments does, and the
 // index and review reads behind it and the Review tab read only the plugin's own records, never the folder's diff.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+// GitHub can't be reached: a stacked branch's parent isn't looked for.
+vi.mock("./gh", async (orig) => ({ ...(await orig<any>()), runGh: vi.fn(async () => ({ stdout: "", stderr: "no GitHub here", code: 1 })) }));
 import { folderHost } from "./env-diff.test-support";
 import { featureKey } from "./targets";
 import { defaultPreferences } from "./preferences";
@@ -55,8 +58,8 @@ test("Review changes starts the folder's review as bb review does, addressed to 
 });
 
 test("Review changes says why when the folder can't be reviewed, and starts nothing", async () => {
-  const s = await setup({ branchName: null });
-  expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: false, error: expect.stringContaining("isn’t on a branch") });
+  const s = await setup({ isGitRepo: false });
+  expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: false, error: expect.stringContaining("isn’t a git repository") });
   expect(await s.call("threadLinks", null)).toEqual({ reviewChangesLine: true, reviews: [], agents: [] });
   expect(s.spawns).toHaveLength(0);
 });
@@ -170,7 +173,9 @@ test("a review re-homed to its fixer's worktree opens as it is from the fixer's 
   expect(cli).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("(pr-1), as it was; nothing was rebuilt") });
   expect((await store.listReviews()).map((review) => review.targetKey)).toEqual(["pr-1"]);
   expect((await store.getReview("pr-1"))?.mainThread?.threadId).toBe("fixer1");
+  // Nothing read of the folder: a PR's review's Diff line counts the PR's commits, not the folder's.
   expect(s.calls).toEqual([]);
+  expect(cli.stdout).toContain("Diff: ");
   expect(s.spawns).toEqual([]);
 });
 

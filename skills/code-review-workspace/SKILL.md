@@ -40,6 +40,13 @@ bb review [<pr-url | owner/repo#n | pr-number | git-ref> [--base <ref>]] [--cont
 - `--base <ref>` reviews a local ref against a base, as `git diff <base>...<ref>`. With no PR or
   ref, it sets and keeps the base of this thread's folder review (`--base ''` goes back to the
   automatic base, the one the branch left last); once the branch has an open PR, the PR's base wins.
+- It always prints `Diff: N commits, M files vs <base> (automatic|chosen|PR)`. Check that base: if
+  it's wrong, as when the diff holds a parent branch's commits, rerun with `--base <ref>`. With an
+  automatic base it names the next candidate and the command to choose it; a base gone from the
+  folder (merged and deleted) says what the diff is against instead.
+- A folder on a detached HEAD, as a jj checkout always is, is reviewed too: keyed by the branch
+  at HEAD (in colocated jj, the bookmark at `@-`), else by the folder.
+- A PR's review belongs to the BB project whose remote is the PR's repo, wherever it was started.
 - `--context <text>` keeps text with the review for the review agent's automatic review, such as
   the ticket the change implements; `''` removes it.
 - `--name <text>` gives the review the reviewer's name for it in BB, when they ask for one; `''`

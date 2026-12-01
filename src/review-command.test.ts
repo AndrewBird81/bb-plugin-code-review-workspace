@@ -488,3 +488,23 @@ test("a local review's start names it by its repository, from its project's remo
   const local = (await store.listReviews())[0]!;
   expect(res.stdout).toMatch(new RegExp(`^Review started for web:feat/x \\(${local.targetKey}\\)\\. `));
 });
+
+test("bb review of a PR from another project's thread puts the review in the repo's project", async () => {
+  const { bb } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: {
+    projects: { list: async () => [{ id: "proj_personal", kind: "personal", gitRemoteUrl: null, sources: [] }, { id: "proj_web", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [] }] },
+    threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {} },
+  } });
+  const store = testStore(bb);
+  expect(await runReviewCommand({ bb, store, gh }, [url], { projectId: "proj_personal", cwd: laptop })).toMatchObject({ exitCode: 0 });
+  expect((await store.getReview(key))?.projectId).toBe("proj_web");
+});
+
+test("bb review of a local ref says what its diff is against", async () => {
+  const { bb, store } = host();
+  vi.mocked(gh.runGit)
+    .mockResolvedValueOnce({ stdout: "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-o\n+n\n", stderr: "", code: 0 })
+    .mockResolvedValueOnce({ stdout: "4\n", stderr: "", code: 0 });
+  const res = await runReviewCommand({ bb, store, gh }, ["feat/x", "--base", "origin/main"], { projectId: "p1", cwd: process.cwd() });
+  expect(res.stdout).toContain("Diff: 4 commits, 1 file vs origin/main (chosen)");
+  expect(vi.mocked(gh.runGit).mock.calls.at(-1)![0]).toEqual(["rev-list", "--count", "origin/main..feat/x", "--"]);
+});

@@ -9,6 +9,7 @@ import { z } from "zod";
 import { withoutNul } from "./db/sql";
 import { isLocal, isSummary, SEVERITIES, type Severity } from "./draft";
 import { readForGuide, updateFeature } from "./feature-review";
+import { settleProject } from "./review-places";
 import { ensureGitHeaders } from "./patch";
 import { refusedFromAgents } from "./relays";
 import { localDiffChanged, rerunReview, upToDate } from "./rereview";
@@ -134,6 +135,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
 
   /** Start a pass, or return the pending one on the same diff. `subscriber` gets the receipt. */
   async function startPass(key: string, { subscriber, force = false }: { subscriber?: string; force?: boolean } = {}): Promise<{ pass: ReviewPass; reused?: true } | { error: string }> {
+    // A pass's threads start in the PR's repo's project.
+    await settleProject(bb, store, key);
     const review = await store.getReview(key);
     if (!review) return { error: "This review no longer exists." };
     if (review.mergedInto) return { error: "This review was merged into another review. Start the pass there." };
@@ -418,7 +421,7 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     if (pass.state === "stopped") return { ...receipt, state: "stopped" };
     // The review may not have read its folder or PR since: never present the pass as current unchecked.
     if (review.feature && review.kind === "ref") {
-      const live = await readForGuide(bb, review);
+      const live = await readForGuide(bb, review, deps.gh.runGh);
       if (!live || "error" in live) return { error: live?.error ?? "Couldn't check the folder's diff against the pass." };
       if (await store.patch(key) !== withoutNul(ensureGitHeaders(live.patch))) return { ...receipt, state: "stale" };
     } else if (review.kind === "pr" && review.number && review.repo) {
