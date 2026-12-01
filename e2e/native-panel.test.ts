@@ -129,6 +129,14 @@ test.skipIf(!process.env.BB_E2E_URL || !process.env.BB_E2E_THREAD)("review ⇄ m
     await page.screenshot({ animations: "disabled", path: `${dir}/change-main-thread-menu.png` });
     await tab.locator("[contenteditable=true]").last().click();
     await changeMenu.waitFor({ state: "hidden" });
+    // The main thread's ⋯: New implementation agent… opens the New thread form, seeded by the server; Cancel leaves it.
+    await tab.getByRole("button", { name: "Main thread options", exact: true }).click();
+    await page.getByRole("menu", { name: "Main thread options", exact: true }).getByRole("menuitem", { name: "New implementation agent…" }).click();
+    const form = page.getByRole("dialog", { name: "New implementation agent" });
+    await form.getByRole("textbox", { name: "Brief" }).waitFor();
+    await page.screenshot({ animations: "disabled", path: `${dir}/new-implementation-agent.png` });
+    await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    await form.waitFor({ state: "hidden" });
     await finish.click();
     await hideBbPanel(page);
     await commands.getByRole("button", { name: "Ask agent", exact: true }).click();
