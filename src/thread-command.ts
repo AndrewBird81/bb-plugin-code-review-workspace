@@ -4,7 +4,7 @@
 // page's picker and forms use (mainThreadInfo, detachMainThread, sendMessage, searchThreads).
 import type { PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { detachMainThread, mainThreadLink, sendMessage, setMainThread, startMainThread, type StartOptions } from "./loop";
+import { detachMainThread, mainThreadLink, sendMessage, setMainThread, startMainThread, toJoinedFolder, type StartOptions } from "./loop";
 import { assistantReview, mergedAway } from "./draft-comments";
 import { draftsOut } from "./fix-tally";
 import { commentsOut, reported } from "../lib/fixes";
@@ -86,10 +86,12 @@ export function register(deps: ServeDeps) {
       review: targetKey,
       mainThreadId: main?.threadId ?? null,
       title: link?.title ?? null,
-      state: link?.state ?? (main ? "gone" : null),
+      // What BB said; null when it couldn't say, never a guess.
+      state: link?.threadId === main?.threadId ? link?.state ?? null : null,
       machine: link?.machine ?? null,
       folder: env?.path ? homeShort(env.path) : null,
-      setBy: main?.setBy ?? (main ? "bb review" : null),
+      // Unknown for a main thread linked before it was recorded.
+      setBy: main?.setBy ?? null,
       implementers: await Promise.all([...review.implementers ?? []].reverse().map(async (thread) => ({ threadId: thread.threadId, title: await titleOf(thread.threadId), until: thread.until ?? null }))),
       openSends: out,
       waitsOnThreadId: standingOf(review, turn).thread,
@@ -262,7 +264,7 @@ export function register(deps: ServeDeps) {
   };
   /** Someone else's PR asks first, as send_now does. */
   const theirs = async (review: ReviewMeta, force: boolean | undefined, tool: string) =>
-    !force && !await isOwnChange(review) ? { content: [{ type: "text" as const, text: `Not done yet. ${theirPr(review)} Tell the reviewer, and call ${tool} again with force: true only if they say so.` }] } : null;
+    !force && !(await isOwnChange(review) || toJoinedFolder(review)) ? { content: [{ type: "text" as const, text: `Not done yet. ${theirPr(review)} Tell the reviewer, and call ${tool} again with force: true only if they say so.` }] } : null;
 
   bb.agents.registerTool({
     name: "set_main_thread",

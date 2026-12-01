@@ -245,3 +245,21 @@ test("a fork keeps the old thread's agent and machine: --fork with --machine, --
   expect(s.harness.inspection.sdk.callsTo("threads.fork")).toHaveLength(0);
   expect(s.spawns()).toHaveLength(0);
 });
+
+test("a folder of yours that joined someone else's PR's review doesn't ask first, as send_now doesn't", async () => {
+  const s = setup();
+  await s.store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, author: "per", head: "x", status: "ready", createdAt: 1, projectId: "p1" });
+  await s.store.setLifecycle("pr-1", { ownPr: false, feature: { environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/p", branch: "x", baseRef: "main", repo: "acme/web", joinedAt: 5 }, mainThread: { threadId: "coder", environmentId: "env1", origin: "adopted", since: 1 } });
+  await s.store.setAssistantThread("pr-1", "agent-1");
+  expect(toolText(await s.tool("send_message", { text: "Rebase first." }))).toContain("Sent to Coder");
+  // set_main_thread doesn't ask either: the thread is yours, in that folder.
+  s.threads.side = { title: "Side", environmentId: "env1" };
+  expect(toolText(await s.tool("set_main_thread", { threadId: "side" }))).toContain("side is the review's main thread now");
+});
+
+test("bb review thread --json says null for a state BB couldn't give, and for who set a main thread linked before that was kept", async () => {
+  const s = setup();
+  await review(s.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  s.harness.inspection.sdk.stub("threads.get" as any, (async () => { throw new Error("HTTP 503: BB is restarting"); }) as any);
+  expect(JSON.parse((await s.cli([KEY, "--json"])).stdout!)).toMatchObject({ mainThreadId: "coder", state: null, setBy: null });
+});

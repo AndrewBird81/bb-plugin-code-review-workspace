@@ -92,7 +92,7 @@ async function readRecipient(bb: BbPluginApi, threadId: string): Promise<{ threa
  * Whether a Send goes to the main thread in the folder that joined the PR's review: your own thread, there, so someone
  * else's PR doesn't ask first, though their code still reads as theirs.
  */
-const toJoinedFolder = (review: ReviewMeta) => !!review.feature?.joinedAt && !review.feature.folderGone && review.mainThread?.environmentId === review.feature.environmentId;
+export const toJoinedFolder = (review: ReviewMeta) => !!review.feature?.joinedAt && !review.feature.folderGone && review.mainThread?.environmentId === review.feature.environmentId;
 
 /** A folder's review whose main thread worked in the folder bb removed: the next Send starts a fresh thread from its branch. */
 const folderGone = (review: ReviewMeta) => !!review.feature?.folderGone && (!review.mainThread || review.mainThread.environmentId === review.feature.environmentId);
