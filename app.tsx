@@ -5,7 +5,8 @@
 // renders the chapter/diff workspace for that target, with its commands in one review bar.
 // An app overlay adds Needs review and pinned reviews to BB's thread list, which has no slot for them. A thread's page gets
 // Review changes above its message box, and a Review tab while it's linked to one.
-import { definePluginApp, type ExperimentalThreadContextSegmentProps, type ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, type ExperimentalThreadContextSegmentProps, type ExperimentalThreadInfoProps, type ExperimentalThreadRowMetadataProps, type ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
+import type { ThreadLinks } from "./lib/thread-links";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { ReviewSettings } from "./components/ReviewSettings";
 import { NeedsReviewSidebar } from "./components/NeedsReviewSidebar";
@@ -13,7 +14,7 @@ import { TitleBarControls } from "./components/TitleBarControls";
 import { PostPreview } from "./components/PostPreview";
 import { POST_PREVIEW_RENDERER } from "./src/post-preview";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { ReviewChangesSegment, ReviewTab, useReviewChangesVisible, useReviewTabVisible } from "./components/ThreadSurfaces";
+import { MainThreadMark, MainThreadOfRow, ReviewChangesSegment, ReviewTab, useMainThreadMarks, useReviewChangesVisible, useReviewTabVisible } from "./components/ThreadSurfaces";
 import { SWITCH_KEY, paletteCommandsAvailable, postPaletteCommand, readClipboard, switchTarget } from "./lib/commands";
 import { panelPage, useReviewTitle } from "./lib/workspace-store";
 import { MainThreadTab, REVIEW_TABS, ReviewAgentTab, useAgentTabVisible, useMainTabVisible } from "./components/PanelTabs";
@@ -32,6 +33,16 @@ function PostForm(props: Parameters<typeof PostPreview>[0]) {
 /** Review changes, beside BB's Changed files: should it fail to draw, the row shows without it. */
 function ReviewChanges(props: ExperimentalThreadContextSegmentProps) {
   return <ErrorBoundary resetKey={props.threadId} fallback={() => null}><ReviewChangesSegment {...props} /></ErrorBoundary>;
+}
+
+/** "Main thread of api#4512 ↗" in a thread's Info tab: should it fail to draw, the tab shows without it. */
+function MainThreadOf(props: ExperimentalThreadInfoProps) {
+  return <ErrorBoundary resetKey={props.threadId} fallback={() => null}><MainThreadOfRow {...props} /></ErrorBoundary>;
+}
+
+/** The Main thread mark on a thread's row in BB's list: should it fail to draw, the row shows without it. */
+function MainThreadRowMark(props: ExperimentalThreadRowMetadataProps<ThreadLinks | null>) {
+  return <ErrorBoundary resetKey={props.thread.id} fallback={() => null}><MainThreadMark {...props} /></ErrorBoundary>;
 }
 
 /** The Review tab: should it fail to draw, it says so and offers to try again. */
@@ -82,6 +93,11 @@ export default definePluginApp((app) => {
   // skip it. Its group is Changed files', "3_git" (experimental_THREAD_CONTEXT_SEGMENT_GROUPS.git), written out: the
   // build takes that constant from the host, which those hosts lack, and reading it there would stop the plugin loading.
   app.slots.experimental_threadContextSegment?.({ id: "review-changes", title: "Review", group: "3_git", order: 20, summary: ReviewChanges, useVisible: useReviewChangesVisible });
+  // A thread that's a review's main thread says so: in its Info tab, and on its row in BB's thread list, where BB draws
+  // row metadata only while its experiment and Organize › Rows › Metadata are on. Group "1_thread" is
+  // experimental_THREAD_INFO_ROW_GROUPS.thread, written out as above.
+  app.slots.experimental_threadInfoRow?.({ id: "main-thread-of", group: "1_thread", order: 50, component: MainThreadOf });
+  app.slots.experimental_threadRowMetadata?.({ id: "main-thread-of", order: 50, useData: useMainThreadMarks, component: MainThreadRowMark });
   app.slots.experimental_tab?.({ context: { kind: "thread" }, availability: "fixed", id: "review", title: "Review", icon: "code-review-workspace/review", layout: "flush", component: ThreadReview, useVisible: useReviewTabVisible });
   // BB's command palette, each rebindable; the overlay above handles them, so without it they aren't listed.
   app.commands.register({ id: "next-review", title: "Code Review Workspace: Next review that needs me", defaultShortcut: { key: "u", mod: true, shift: true },

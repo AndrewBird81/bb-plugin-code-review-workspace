@@ -62,6 +62,14 @@ export function threadEnvironment(threadId: string): string | null {
   return environments.get(threadId) ?? null;
 }
 
+/**
+ * The reviews a thread is the main thread of now, newest first: one thread may be several reviews'. A thread that was a
+ * review's main thread before isn't.
+ */
+export function mainThreadOf(index: ThreadLinks, threadId: string): ThreadLink[] {
+  return index.reviews.filter((link) => link.main === threadId).sort((a, b) => b.createdAt - a.createdAt);
+}
+
 /** Newest first, as a folder's latest review is the one it's on. */
 const newest = (found: ThreadLink[]) => found.sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
 
