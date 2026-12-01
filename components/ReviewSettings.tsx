@@ -244,7 +244,7 @@ export function ReviewSettings({ onBack, back }: { onBack?: () => void; back?: s
     }
     return read;
   }, [rpc]);
-  const agentHosts = [record?.preferences.guideAgent?.hostId ?? "", record?.preferences.assistantAgent?.hostId ?? ""];
+  const agentHosts = [record?.preferences.guideAgent?.hostId ?? "", record?.preferences.assistantAgent?.hostId ?? "", record?.preferences.implementationAgent?.hostId ?? ""];
   useEffect(() => { for (const host of ["", ...agentHosts]) void readProviders(host); }, [readProviders, agentHosts.join("\n")]);
   // Project defaults' provider, read only when a provider on the bb server can't be restricted.
   const [defaultProviderId, setDefaultProviderId] = useState<string>();
@@ -276,11 +276,11 @@ export function ReviewSettings({ onBack, back }: { onBack?: () => void; back?: s
   const dirty = record !== null && (baseline !== JSON.stringify(record.preferences) || Object.keys(numberText).length > 0);
   // A custom selection is complete once the host pickers resolve a provider and model, a number once it's in range, and
   // the auto-start repositories once the server's schema takes them.
-  const incomplete = [record?.preferences.guideAgent, record?.preferences.assistantAgent].some((agent) => agent && (!agent.providerId || !agent.model))
+  const incomplete = [record?.preferences.guideAgent, record?.preferences.assistantAgent, record?.preferences.implementationAgent].some((agent) => agent && (!agent.providerId || !agent.model))
     || Object.keys(numberText).length > 0 || (record !== null && (!validRepoPatterns(record.preferences.autoStartRepos) || !!focusSettingsProblem(record.preferences.focuses)));
   const saveable = dirty && !incomplete && !busy && !updating;
   editing.current = dirty || busy;
-  function setAgent(key: "guideAgent" | "assistantAgent", update: AgentUpdate) {
+  function setAgent(key: "guideAgent" | "assistantAgent" | "implementationAgent", update: AgentUpdate) {
     setSaved(false);
     // Functional: both pickers can report reconciled values in the same render.
     setRecord((current) => current && { ...current, preferences: { ...current.preferences, [key]: update(current.preferences[key]) } });
@@ -291,7 +291,7 @@ export function ReviewSettings({ onBack, back }: { onBack?: () => void; back?: s
   }
   const knob = (id: KnobId, labelClassName?: string) => record && <KnobControl id={id} record={record.preferences} onChange={setKnob} numberText={numberText} labelClassName={labelClassName}
     onNumberText={(key, text) => { setSaved(false); setNumberText(({ [key]: _previous, ...rest }) => text === undefined ? rest : { ...rest, [key]: text }); }} />;
-  async function customize(key: "guideAgent" | "assistantAgent") {
+  async function customize(key: "guideAgent" | "assistantAgent" | "implementationAgent") {
     // Without defaults, the guide writer starts at bb's lowest mode.
     let seed: AgentExecution = { providerId: "", model: "", reasoningLevel: "medium", permissionMode: key === "guideAgent" ? "accept-edits" : "auto" };
     try {
@@ -365,6 +365,7 @@ export function ReviewSettings({ onBack, back }: { onBack?: () => void; back?: s
             {knob("reviewAgentActs")}
             {knob("reviewCommandInThreads")}
             <AgentSelection label="Review agent" agent={record.preferences.assistantAgent} unrestricted={unrestricted(record.preferences.assistantAgent)} machines={machines} disabled={busy || updating} note="Used to start new conversations, which stay on the machine they started on. In a conversation, change the model and effort per message." onCustomize={() => void customize("assistantAgent")} onChange={(update) => setAgent("assistantAgent", update)} />
+            <AgentSelection label="Implementation agent" agent={record.preferences.implementationAgent ?? null} unrestricted={unrestricted(record.preferences.implementationAgent ?? null)} machines={machines} disabled={busy || updating} note="Implementation agent: the threads Code Review Workspace starts to write code (fixers, a fresh main thread, Fix in a new thread, and bb review thread new). Project defaults uses the project’s, never the Review agent’s. Each start can choose another." onCustomize={() => void customize("implementationAgent")} onChange={(update) => setAgent("implementationAgent", update)} />
             <label className="block space-y-2"><span className="text-sm font-medium">Assistant instructions</span><Textarea aria-label="Assistant instructions" maxLength={ASSISTANT_INSTRUCTIONS_LIMIT} rows={5} value={record.preferences.assistantInstructions} onChange={(event) => { setSaved(false); setRecord({ ...record, preferences: { ...record.preferences, assistantInstructions: event.target.value } }); }} placeholder="Prioritize correctness and security. Show a concrete failure case for suspected bugs. Keep suggestions actionable." /></label>
             {([["others", "Skip nitpicks on others’ PRs", "The review agent and focuses leave out optional polish on someone else’s PR."], ["own", "Skip nitpicks on your own PRs", "Your own PRs and local changes. Off: every confirmed Nit is drafted, with no cap, to fix before anyone else reviews."]] as const).map(([side, label, help]) => <label key={side} className="flex items-start gap-2.5"><input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" checked={record.preferences.skipNitpicks[side]} onChange={(event) => { setSaved(false); setRecord({ ...record, preferences: { ...record.preferences, skipNitpicks: { ...record.preferences.skipNitpicks, [side]: event.target.checked } } }); }} /><span className="space-y-1"><span className="block text-sm font-medium">{label}</span><span className="block text-xs text-muted-foreground">{help}</span></span></label>)}
             {knob("reviewMd")}
