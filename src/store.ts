@@ -368,7 +368,11 @@ export interface FeatureReview {
 }
 
 /** A report on a review pass's finding: what the implementer did, and the finding it's on. */
-export interface PassReport { outcome: "done" | "declined"; note?: string; commit?: string; threadId: string | null; at: number; file?: string; line?: number; body: string; source: "focus" | "agent" | "draft" }
+export interface PassReport {
+  outcome: "done" | "declined"; note?: string; commit?: string; threadId: string | null; at: number; file?: string; line?: number; body: string; source: "focus" | "agent" | "draft";
+  /** The pass's head and diff hash, the code the finding was on: the next pass checks whether its lines changed since. Absent on the first reports. */
+  head?: string | null; diffHash?: string;
+}
 
 /** A thread that fixes the review's comments. */
 export interface MainThread {

@@ -183,10 +183,11 @@ export function register(deps: ServeDeps) {
   async function reportFinding(id: string, claim: Claim): Promise<PluginCliResult> {
     const found = await store.exclusive(async (tx) => {
       for (const review of await tx.listReviews()) {
-        const finding = [review.reviewPass, ...[...review.reviewPasses ?? []].reverse()].flatMap((pass) => pass?.findings ?? []).find((f) => f.id === id);
-        if (!finding) continue;
+        const pass = [review.reviewPass, ...[...review.reviewPasses ?? []].reverse()].find((p) => p?.findings?.some((f) => f.id === id));
+        const finding = pass?.findings?.find((f) => f.id === id);
+        if (!pass || !finding) continue;
         const report: PassReport = { outcome: claim.outcome, ...claim.note ? { note: claim.note } : {}, ...claim.commit ? { commit: claim.commit } : {}, threadId: claim.threadId, at: claim.at,
-          ...finding.file ? { file: finding.file } : {}, ...finding.line ? { line: finding.line } : {}, body: finding.body, source: finding.source };
+          ...finding.file ? { file: finding.file } : {}, ...finding.line ? { line: finding.line } : {}, body: finding.body, source: finding.source, head: pass.head, diffHash: pass.diffHash };
         await tx.setLifecycle(review.targetKey, { passReports: { ...review.passReports, [id]: report } });
         return { review, finding };
       }

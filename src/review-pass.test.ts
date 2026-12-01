@@ -206,9 +206,27 @@ test("a pass's finding is reportable: declined with a note it's settled, seeded 
   expect(prompt).toContain("declined with a note is settled");
   expect(prompt).toContain("Out of scope: the old value was never read.");
   expect(prompt).toContain(`"id":"${first.passId}:2"`);
+  // Each report carries the code its finding was on, and the instruction says to compare its lines with it.
+  expect((await s.store.getReview(key))!.passReports![`${first.passId}:1`]).toMatchObject({ head: first.head, diffHash: first.diffHash });
+  expect(prompt).toContain(`"head":"${first.head}","diffHash":"${first.diffHash}"`);
+  expect(prompt).toContain("unless the code at its file and lines changed since that report's head");
   // Clean: complete, with nothing but the reviewer's comment, and the settled finding listed.
   await s.store.trackComments(key, [{ at: { file: "src/app.ts", line: 1, side: "RIGHT" }, state: "resolved" }]);
   await s.finish(second.passId, "pass-2", []);
   await s.passes.settled();
   expect(await s.read()).toMatchObject({ state: "complete", findings: [], reviewerOpen: 0, declined: [{ id: `${first.passId}:1` }] });
+});
+
+test("the next merge thread gets only the latest passes' reports", async () => {
+  const s = await setup();
+  const old = { id: "old-pass", head: "h0", diffHash: "d0", state: "complete" as const, stage: "done" as const, startedAt: 1, subscribers: [], findings: [] };
+  const passes = ["p1", "p2", "p3"].map((id) => ({ ...old, id }));
+  const report = (id: string) => ({ outcome: "declined" as const, note: `Note on ${id}.`, threadId: null, at: 1, body: "x", source: "agent" as const, head: "h0", diffHash: "d0" });
+  await s.store.setLifecycle(key, { reviewPasses: [old, ...passes], passReports: Object.fromEntries(["old-pass:1", "p1:1", "p3:1"].map((id) => [id, report(id)])) });
+  await s.update();
+  await s.merging();
+  const prompt: string = s.spawn.mock.calls[0]![0].prompt;
+  expect(prompt).toContain("Note on p1:1.");
+  expect(prompt).toContain("Note on p3:1.");
+  expect(prompt).not.toContain("Note on old-pass:1.");
 });

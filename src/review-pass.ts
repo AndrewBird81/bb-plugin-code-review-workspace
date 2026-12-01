@@ -55,6 +55,8 @@ export interface ReviewPass {
 }
 /** Earlier passes kept to seed the next merge thread. */
 const PASSES_KEPT = 5;
+/** The latest passes whose findings' reports seed the next merge thread. */
+const REPORTED_PASSES = 3;
 /** Merge threads kept recorded, so they keep their role and tools. */
 const THREADS_KEPT = 50;
 
@@ -259,6 +261,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       const lines = draft.comments.filter((comment) => !isSummary(comment));
       const at = (c: { file: string; line: number; side: string }) => ({ file: c.file, line: c.line, ...isLocal(c as never) ? { local: true } : {} });
       const reviewerAt = new Set(lines.map((c) => `${c.file}:${c.line}:${c.side}`));
+      // Only the latest passes' reports: older ones are about code since replaced.
+      const recent = new Set((now.reviewPasses ?? []).slice(-REPORTED_PASSES).map((earlier) => earlier.id));
       return {
         review: now,
         earlierPasses: (now.reviewPasses ?? []).filter((earlier) => earlier.findings).map((earlier) => ({ passId: earlier.id, head: earlier.head, state: earlier.state, findings: earlier.findings })),
@@ -266,8 +270,9 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
         openAgentComments: lines.filter((c) => c.author === "agent" && (!c.state || c.state === "open")).map((c) => ({ ...at(c), severity: c.severity, body: c.body })),
         implementerReports: [
           ...lines.filter((c) => c.claim).map((c) => ({ id: c.id, ...at(c), state: c.state, body: c.body, report: { outcome: c.claim!.outcome, note: c.claim!.note, commit: c.claim!.commit } })),
-          // Reports on earlier passes' findings (bb review report <passId>:<n>).
-          ...Object.entries(now.passReports ?? {}).map(([id, r]) => ({ id, file: r.file, line: r.line, source: r.source, body: r.body, report: { outcome: r.outcome, note: r.note, commit: r.commit } })),
+          // Reports on the latest passes' findings (bb review report <passId>:<n>), with the code each was on.
+          ...Object.entries(now.passReports ?? {}).filter(([id]) => recent.has(id.slice(0, id.lastIndexOf(":"))))
+            .map(([id, r]) => ({ id, file: r.file, line: r.line, source: r.source, body: r.body, head: r.head ?? null, diffHash: r.diffHash ?? null, report: { outcome: r.outcome, note: r.note, commit: r.commit } })),
         ],
         reviewerReplies: (await tx.listDiscussions(key)).filter((d) => reviewerAt.has(`${d.file}:${d.line}:${d.side}`))
           .flatMap((d) => d.entries.filter((entry) => entry.author === "reviewer" && entry.kind === "message").map((entry) => ({ file: d.file, line: d.line, body: entry.body }))),
@@ -295,7 +300,7 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       "- issues you find yourself (source agent);",
       "- earlier passes' findings and open agent draft comments still present in this diff (source draft for a draft comment);",
       "- a finding the implementer reported done that the code doesn't fix.",
-      "A finding the implementer reported declined with a note is settled: leave it out, unless the code changed since in a way the note no longer covers. Declined without a note, it stays.",
+      "A finding the implementer reported declined with a note is settled: leave it out, unless the code at its file and lines changed since that report's head (each report gives the head and diff hash it was on; check the lines with read_review_patch and read_file) in a way the note no longer covers. Declined without a note, it stays.",
       "The reviewer's own open draft comments are added for you; don't repeat them. Reviewer replies say what the reviewer wants.",
       `Severity: blocking prevents safe merging; should-fix is a concrete defect; question needs an answer; nit is optional polish. ${nitPolicy(preferences, seed.review) === "skip" ? "Leave out nits." : "Nits count as findings."}`,
       "Mark the pass incomplete if you couldn't read the whole diff or check an earlier finding. An empty list means none found.",
