@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.2 — 2026-12-03
+
+- **A fixer on a PR from the same repo starts from `origin/<head branch>`, not the head commit:** BB fetches that branch before it makes the worktree, so a head pushed since the machine's clone last fetched no longer fails with `fatal: invalid reference: <sha>`. A PR from a fork still starts at the head commit, with the `git fetch origin pull/<n>/head` hint when it's missing.
+- No migration. Still **BB 0.48+** (plugin SDK **0.6.79+**) with Node 24+.
+
 ## 1.18.1 — 2026-12-01
 
 - **`bb review pin` and `bb review unpin`:** pin a review in BB's thread list, or unpin it, from a thread, as `bb thread pin` and `unpin` do for a thread: one review a call, `--json` with `{ok, review, id, pinnedAt, alreadyPinned}`, a review in Archive refused, and one already pinned keeping its place. Agents found no way to pin a review; the skill and `bb review --help` now say how.
