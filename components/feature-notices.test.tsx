@@ -19,8 +19,8 @@ const feature = { environmentId: "env1", hostId: "host_max", machine: "MaxBook",
 const local = { targetKey: KEY, kind: "ref", gitRef: feature.branch, status: "ready", createdAt: 1, title: "Snooze flaky checks", feature, mainThread: { threadId: "main", environmentId: "env1", origin: "adopted", since: 1 } };
 const nothing: FeatureCheck = { state: "current", alsoActive: [], hidden: [], flagged: [] };
 
-async function renderWorkspace(rpc: Record<string, unknown>, review: Record<string, unknown> = local, knobs: Record<string, boolean> = {}) {
-  patchReviewState(KEY, { activeId: "c1" });
+async function renderWorkspace(rpc: Record<string, unknown>, review: Record<string, unknown> = local, knobs: Record<string, boolean> = {}, activeId = "c1") {
+  patchReviewState(KEY, { activeId });
   const app = await loadPluginApp(() => import("../app"));
   const handlers = {
     setReviewPresence: () => ({ ok: true }),
@@ -39,7 +39,8 @@ async function renderWorkspace(rpc: Record<string, unknown>, review: Record<stri
     ...rpc,
   };
   const slot = renderSlot(app.navPanels[0]!, { subPath: KEY }, { rpc: handlers as any });
-  await slot.findByTestId("filediff");
+  if (activeId === "c1") await slot.findByTestId("filediff");
+  else await slot.findAllByText("Snooze flaky checks");
   return { slot, rpc: handlers };
 }
 type Slot = Awaited<ReturnType<typeof renderWorkspace>>["slot"];
@@ -328,10 +329,42 @@ test("Diff options' Base shows a folder's base and picks another, as bb review -
   slot.lifecycle.unmount();
 });
 
+test("a folder's Overview names its base, with the commits the last read counted, and opens the Base list; a base that's gone shows a warning with Choose base…", async () => {
+  const featureBases = vi.fn(() => ({ candidates: [{ ref: "origin/main", ahead: 6, behind: 0 }] }));
+  const setFeatureBase = vi.fn(() => ({ ok: true }));
+  const notice = "origin/feat/parent is gone from the folder, merged or deleted, so the diff is against abababa.";
+  const { slot } = await renderWorkspace({ checkFeature: () => nothing, featureBases, setFeatureBase },
+    { ...local, feature: { ...feature, baseRef: "origin/main", baseFrom: "automatic", baseCommits: 6, baseNotice: notice } }, {}, "overview");
+  const chip = await slot.findByRole("button", { name: "Diff base: origin/main · 6 commits, automatic. Choose another" });
+  expect(chip.textContent).toBe("vsorigin/main · 6 commits · automatic");
+  // No git for it: the page asked for no base until the list opened.
+  expect(featureBases).not.toHaveBeenCalled();
+  const strip = within(slot.getByText(notice).closest("[role=status]") as HTMLElement);
+  fireEvent.click(strip.getByRole("button", { name: "Choose base…" }));
+  const menu = await slot.findByRole("menu", { name: "Base" });
+  expect(within(menu).queryByRole("button", { name: "Back to Diff options" })).toBeNull();
+  fireEvent.click(await within(menu).findByRole("menuitemradio", { name: /^origin\/main/ }));
+  await waitFor(() => expect(setFeatureBase).toHaveBeenCalledWith({ targetKey: KEY, base: "origin/main" }));
+  slot.lifecycle.unmount();
+});
+
 test("a PR's review has no Base in Diff options: its diff is against the PR's base", async () => {
   const { openDiffOptions } = await import("./review-bar.test-support");
   const { slot } = await renderWorkspace({ checkFeature: () => nothing }, { ...local, kind: "pr", repo: "acme/api", number: 7, base: "main" });
   openDiffOptions(slot);
   expect(slot.queryByRole("button", { name: /^Base/ })).toBeNull();
+  slot.lifecycle.unmount();
+});
+
+test("with its base gone, the chip names what the diff is really against, as the warning does, not the gone branch", async () => {
+  const LAST = "ab".repeat(20);
+  const notice = "origin/feat/parent is gone from the folder, merged or deleted, so the diff is against abababa.";
+  const { slot } = await renderWorkspace({ checkFeature: () => nothing },
+    { ...local, feature: { ...feature, baseRef: "origin/feat/parent", baseFrom: "automatic", baseCommits: 1, baseNotice: notice, baseUsed: LAST, mergeBaseRef: LAST } }, {}, "overview");
+  const chip = await slot.findByRole("button", { name: "Diff base: abababa · 1 commit, automatic. Choose another" });
+  expect(chip.textContent).not.toContain("origin/feat/parent");
+  // Nor does the header's range beside it: it names the same commit.
+  expect(slot.queryByText("origin/feat/parent")).toBeNull();
+  expect(slot.getByText("snooze-checks into abababa")).toBeTruthy();
   slot.lifecycle.unmount();
 });

@@ -117,7 +117,7 @@ test("the comment usage BB shows agents, and the skill, name the options add and
     expect(skill, option).toContain(`\`${option}`);
   }
   // The review sends comments back to the main thread (src/loop.ts) while Settings lets it (bug bash CLI-9).
-  expect(skill.replace(/\s+/g, " ")).toContain("The reviewer can send their comments back here, each with an id, while **Send comments to the main thread** is on in Settings.");
+  expect(skill.replace(/\s+/g, " ")).toContain("The main thread gets the reviewer's comments, each with an id, while **Send comments to the main thread** is on in Settings.");
 });
 
 test("bb review comment changes an agent's comments but not the reviewer's", async () => {

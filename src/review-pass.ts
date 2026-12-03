@@ -9,6 +9,7 @@ import { z } from "zod";
 import { withoutNul } from "./db/sql";
 import { isLocal, isSummary, SEVERITIES, type Severity } from "./draft";
 import { readForGuide, updateFeature } from "./feature-review";
+import { settleProject } from "./review-places";
 import { ensureGitHeaders } from "./patch";
 import { refusedFromAgents } from "./relays";
 import { localDiffChanged, rerunReview, upToDate } from "./rereview";
@@ -54,6 +55,8 @@ export interface ReviewPass {
 }
 /** Earlier passes kept to seed the next merge thread. */
 const PASSES_KEPT = 5;
+/** The latest passes whose findings' reports seed the next merge thread. */
+const REPORTED_PASSES = 3;
 /** Merge threads kept recorded, so they keep their role and tools. */
 const THREADS_KEPT = 50;
 
@@ -74,7 +77,9 @@ export const RESULT_USAGE = [
   "usage: bb review result <review> [<pass-id>] [--json]",
   "",
   "Read the latest pass's result. state is pending, complete, incomplete, failed or stale. Only complete with no",
-  "findings at the review's current head is clean.",
+  "findings at the review's current head is clean. Report on a finding with bb review report <passId>:<n>: one",
+  "declined with --note is settled, and listed under declined, not findings. A finding with needsReviewer is the",
+  "reviewer's own open comment: only they close it, so tell them; reviewerOpen counts them.",
 ].join("\n");
 export const ROUND_USAGE = [
   "usage: bb review round start <review> [--retry]",
@@ -134,6 +139,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
 
   /** Start a pass, or return the pending one on the same diff. `subscriber` gets the receipt. */
   async function startPass(key: string, { subscriber, force = false }: { subscriber?: string; force?: boolean } = {}): Promise<{ pass: ReviewPass; reused?: true } | { error: string }> {
+    // A pass's threads start in the PR's repo's project.
+    await settleProject(bb, store, key);
     const review = await store.getReview(key);
     if (!review) return { error: "This review no longer exists." };
     if (review.mergedInto) return { error: "This review was merged into another review. Start the pass there." };
@@ -254,12 +261,19 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       const lines = draft.comments.filter((comment) => !isSummary(comment));
       const at = (c: { file: string; line: number; side: string }) => ({ file: c.file, line: c.line, ...isLocal(c as never) ? { local: true } : {} });
       const reviewerAt = new Set(lines.map((c) => `${c.file}:${c.line}:${c.side}`));
+      // Only the latest passes' reports: older ones are about code since replaced.
+      const recent = new Set((now.reviewPasses ?? []).slice(-REPORTED_PASSES).map((earlier) => earlier.id));
       return {
         review: now,
         earlierPasses: (now.reviewPasses ?? []).filter((earlier) => earlier.findings).map((earlier) => ({ passId: earlier.id, head: earlier.head, state: earlier.state, findings: earlier.findings })),
         focusFindings: focusFindings.map((f) => ({ focus: f.label, file: f.file, line: f.line, severity: f.severity, body: f.body, evidence: f.evidence })),
         openAgentComments: lines.filter((c) => c.author === "agent" && (!c.state || c.state === "open")).map((c) => ({ ...at(c), severity: c.severity, body: c.body })),
-        implementerReports: lines.filter((c) => c.claim).map((c) => ({ id: c.id, ...at(c), state: c.state, body: c.body, report: { outcome: c.claim!.outcome, note: c.claim!.note, commit: c.claim!.commit } })),
+        implementerReports: [
+          ...lines.filter((c) => c.claim).map((c) => ({ id: c.id, ...at(c), state: c.state, body: c.body, report: { outcome: c.claim!.outcome, note: c.claim!.note, commit: c.claim!.commit } })),
+          // Reports on the latest passes' findings (bb review report <passId>:<n>), with the code each was on.
+          ...Object.entries(now.passReports ?? {}).filter(([id]) => recent.has(id.slice(0, id.lastIndexOf(":"))))
+            .map(([id, r]) => ({ id, file: r.file, line: r.line, source: r.source, body: r.body, head: r.head ?? null, diffHash: r.diffHash ?? null, report: { outcome: r.outcome, note: r.note, commit: r.commit } })),
+        ],
         reviewerReplies: (await tx.listDiscussions(key)).filter((d) => reviewerAt.has(`${d.file}:${d.line}:${d.side}`))
           .flatMap((d) => d.entries.filter((entry) => entry.author === "reviewer" && entry.kind === "message").map((entry) => ({ file: d.file, line: d.line, body: entry.body }))),
       };
@@ -285,7 +299,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       "- focus findings you confirmed against the code (source focus, with its label); dismiss the ones you can't confirm;",
       "- issues you find yourself (source agent);",
       "- earlier passes' findings and open agent draft comments still present in this diff (source draft for a draft comment);",
-      "- a finding the implementer reported done that the code doesn't fix. One they declined stays unless their note shows it's wrong.",
+      "- a finding the implementer reported done that the code doesn't fix.",
+      "A finding the implementer reported declined with a note is settled: leave it out, unless the code at its file and lines changed since that report's head (each report gives the head and diff hash it was on; check the lines with read_review_patch and read_file) in a way the note no longer covers. Declined without a note, it stays.",
       "The reviewer's own open draft comments are added for you; don't repeat them. Reviewer replies say what the reviewer wants.",
       `Severity: blocking prevents safe merging; should-fix is a concrete defect; question needs an answer; nit is optional polish. ${nitPolicy(preferences, seed.review) === "skip" ? "Leave out nits." : "Nits count as findings."}`,
       "Mark the pass incomplete if you couldn't read the whole diff or check an earlier finding. An empty list means none found.",
@@ -418,7 +433,7 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     if (pass.state === "stopped") return { ...receipt, state: "stopped" };
     // The review may not have read its folder or PR since: never present the pass as current unchecked.
     if (review.feature && review.kind === "ref") {
-      const live = await readForGuide(bb, review);
+      const live = await readForGuide(bb, review, deps.gh.runGh);
       if (!live || "error" in live) return { error: live?.error ?? "Couldn't check the folder's diff against the pass." };
       if (await store.patch(key) !== withoutNul(ensureGitHeaders(live.patch))) return { ...receipt, state: "stale" };
     } else if (review.kind === "pr" && review.number && review.repo) {
@@ -426,7 +441,13 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
       if (read.code !== 0) return { error: `Couldn't check the PR's head: ${read.stderr.trim() || "gh failed"}` };
       if (read.stdout.trim() !== pass.head) return { ...receipt, state: "stale" };
     }
-    return { ...receipt, state: pass.state, summary: pass.summary, findings: pass.findings ?? [] };
+    // Declined with a note is settled; the reviewer's own comments are theirs to close, whatever's reported.
+    const reports = review.passReports ?? {};
+    const settled = (id: string) => reports[id]?.outcome === "declined" && !!reports[id]!.note;
+    const findings = (pass.findings ?? []).filter((f) => f.source === "draft" || !settled(f.id)).map((f) => f.source === "draft" ? { ...f, needsReviewer: true } : f);
+    const declined = Object.entries(reports).filter(([id, r]) => settled(id) && r.source !== "draft" && !findings.some((f) => f.id === id))
+      .map(([id, r]) => ({ id, file: r.file ?? null, line: r.line ?? null, body: r.body, note: r.note! }));
+    return { ...receipt, state: pass.state, summary: pass.summary, findings, declined, reviewerOpen: findings.filter((f) => f.source === "draft").length };
   }
 
   const refused = (ownReview: string | undefined, threadId: string | undefined) =>
@@ -469,7 +490,8 @@ export function register(deps: Deps, { pollMs = 2_000 }: { pollMs?: number } = {
     return { exitCode: 0, stdout: [
       `Pass ${pass.id} on ${review.targetKey}: ${String(body.state)}${body.state === "complete" || body.state === "incomplete" ? ` · ${findings.length} finding${findings.length === 1 ? "" : "s"}` : ""}${body.state === "pending" ? ` (${pass.stage})` : ""}`,
       ...body.error ? [String(body.error)] : [],
-      ...findings.map((f) => `- ${f.id} [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : ""}(${f.source === "focus" ? `focus: ${f.focus ?? "?"}` : f.source}) ${f.body}`),
+      ...findings.map((f) => `- ${f.id} [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""} ` : ""}(${f.source === "focus" ? `focus: ${f.focus ?? "?"}` : f.source === "draft" ? "the reviewer's own comment: only they close it" : f.source}) ${f.body}`),
+      ...Array.isArray(body.declined) && body.declined.length ? [`Declined with a note, settled: ${(body.declined as Array<{ id: string }>).map((d) => d.id).join(", ")}`] : [],
     ].join("\n") };
   }
 

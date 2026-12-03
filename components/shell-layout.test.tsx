@@ -145,11 +145,14 @@ test("over the code, Tab in Finish review stops at Private notes, and goes past 
   // After the summary takes the focus as Finish opens.
   await new Promise((resolve) => setTimeout(resolve, 50));
   const tab = (from: HTMLElement, shiftKey = false) => { from.focus(); fireEvent.keyDown(from, { key: "Tab", shiftKey }); return document.activeElement; };
-  expect(tab(before)).toBe(notes);
+  // Past the Main thread region, there with no main thread while Send to thread is on.
+  expect(tab(before)?.textContent).toBe("Send 1 to main thread…");
+  const fix = finish.getByRole("button", { name: "Fix in a new thread" });
+  expect(tab(fix)).toBe(notes);
   // jsdom draws a closed <details>' content, which a browser doesn't, and can't focus.
   expect(tab(notes)).toBe(submit);
   expect(tab(submit, true)).toBe(notes);
-  expect(tab(notes, true)).toBe(before);
+  expect(tab(notes, true)).toBe(fix);
   (notes.parentElement as HTMLDetailsElement).open = true;
   expect(tab(notes)).toBe(box);
   slot.lifecycle.unmount();

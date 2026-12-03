@@ -61,6 +61,8 @@ export interface ReviewPreferences {
   /** null uses the execution defaults bb remembers for the review's project. */
   guideAgent: AgentExecution | null;
   assistantAgent: AgentExecution | null;
+  /** What the threads the plugin starts to write code run on: fixers, fresh main threads, Fix in a new thread. null uses the project's defaults, never the review agent's. */
+  implementationAgent: AgentExecution | null;
   /** Which author replies on your threads make a review your turn: questions for you, or any reply. */
   wakeOnReplies: "questions" | "any";
   /** After the author pushes, the assistant checks your feedback: never, to show progress, or also to bring the review back when everything is addressed. */
@@ -101,7 +103,7 @@ export const defaultPreferences: ReviewPreferences = {
     "5. At most 10 comments besides Nits; keep the most severe. Your instructions say whether to leave Nits out.",
     "6. Then set_review_summary: 2–5 bullets, blockers first with file:line, and anything you couldn't check. Suggest APPROVE only if nothing blocks and you read every non-generated file, REQUEST_CHANGES only for a verified blocking issue, otherwise COMMENT.",
   ].join("\n"),
-  diffLayout: "split", newFiles: "file", markdownFiles: "source", rereviewShows: "since", guideAgent: null, assistantAgent: null,
+  diffLayout: "split", newFiles: "file", markdownFiles: "source", rereviewShows: "since", guideAgent: null, assistantAgent: null, implementationAgent: null,
   wakeOnReplies: "questions", pushChecks: "off", trackGithubReviews: true, trackTeamRequests: false, autoStartRepos: [],
   verificationPrompt: "Check whether the author properly addressed each piece of my earlier feedback. Start with list_feedback and read_changes_since_review, and read files with read_file when you need context.\nRecord a verdict with one line of evidence for every item with assess_feedback.\nThen look for new problems the fix commits introduce, and add each as an inline draft comment.\nDraft a reply with draft_thread_reply only on open threads where one adds something: what's still missing, or a short thanks naming the fixing commit. Keep everything terse.",
   unattendedAuthors: "members", runRepoChecks: false, threadListReviews: true, skipNitpicks: { others: true, own: false },

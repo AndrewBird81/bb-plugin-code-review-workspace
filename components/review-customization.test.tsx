@@ -271,6 +271,30 @@ test("a new line-comment request reveals an unfinished comment without replacing
   slot.lifecycle.unmount();
 });
 
+test("the Implementation agent sits beside the Review agent, on project defaults until customized, and saves apart from it", async () => {
+  await loadPluginApp(() => import("../app"));
+  const { ReviewSettings } = await import("./ReviewSettings");
+  let record = { preferences: { ...defaultPreferences }, revision: 0 };
+  const save = vi.fn(async (input: any) => record = { ...input, revision: input.revision + 1 });
+  const defaults = { providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto" };
+  const slot = renderSlot({ component: ReviewSettings }, {}, { rpc: { setReviewPresence: () => ({ ok: true }), getPreferences: () => record, savePreferences: save, getAgentDefaults: vi.fn(async () => ({ defaults, guideWriterMode: null })) } });
+  const implementation = await slot.findByRole("group", { name: "Implementation agent" });
+  const review = slot.getByRole("group", { name: "Review agent" });
+  // In the Review agent's section, right after its selection.
+  expect(review.parentElement!.nextElementSibling).toBe(implementation.parentElement);
+  expect(within(implementation).getByRole("button", { name: "Project defaults" }).getAttribute("aria-pressed")).toBe("true");
+  expect(implementation.parentElement!.textContent).toContain("never the Review agent’s");
+  fireEvent.click(within(implementation).getByRole("button", { name: "Custom" }));
+  const picker = await findPicker(within(implementation.parentElement!));
+  fireEvent.change(within(picker).getByRole("textbox", { name: "Model" }), { target: { value: "gpt-6-codex" } });
+  fireEvent.click(within(picker).getByRole("button", { name: "Apply execution selection" }));
+  fireEvent.click(slot.getByRole("button", { name: "Save settings" }));
+  await slot.findByText("Settings saved", {}, { timeout: 5000 });
+  expect(record.preferences.implementationAgent).toMatchObject({ providerId: "codex", model: "gpt-6-codex", permissionMode: "auto" });
+  expect(record.preferences.assistantAgent).toBeNull();
+  slot.lifecycle.unmount();
+});
+
 test("each agent uses project defaults until customized with bb's pickers", async () => {
   await loadPluginApp(() => import("../app"));
   const { ReviewSettings } = await import("./ReviewSettings");

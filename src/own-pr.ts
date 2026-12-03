@@ -14,7 +14,8 @@ import type { FeedbackThread, PrConversationItem } from "./github/types";
 import { codeAt, fenced, fixerTitle, header, type Placed } from "./fix-handoff";
 import { assistantReview } from "./draft-comments";
 import { isNotFound, readFeatureDiff } from "./env-diff";
-import { machineStatus } from "./machines";
+import { listMachines, machineStatus } from "./machines";
+import { repoProject } from "./review-places";
 import { homeShort } from "../lib/review-identity";
 import { isMissingThread } from "./thread-errors";
 import { inlineCode, untrusted } from "./untrusted";
@@ -72,7 +73,8 @@ async function projectFolders(bb: BbPluginApi, projectId: string | undefined): P
 /**
  * Where a fixer for the PR starts; null while the PR's head commit isn't known in full, where a fresh thread starts in
  * the review's project instead, told to check out the PR's branch. Its machine is the first of the threads that worked
- * on the PR whose folder BB still has, else the PR's folder's, else the project's.
+ * on the PR whose folder BB still has, else the PR's folder's, else the review's project's, else the default checkout's
+ * of the repo's project; with none of those, it throws, naming the machines online.
  */
 export async function fixerPlace(bb: BbPluginApi, store: AsyncStore, review: ReviewMeta): Promise<FixerPlace | null> {
   const sha = prHead(review);
@@ -87,22 +89,47 @@ export async function fixerPlace(bb: BbPluginApi, store: AsyncStore, review: Rev
     env = thread.environmentId ? await (async () => bb.sdk.environments.get({ environmentId: thread.environmentId! }))().catch(() => null) : null;
     if (env) break;
   }
-  const folders = await projectFolders(bb, review.projectId);
-  const hostId = env?.hostId ?? review.feature?.hostId ?? folders[0]?.hostId ?? null;
-  const machine = (await machineStatus(bb, hostId ?? undefined))?.name ?? (hostId && hostId === review.feature?.hostId ? review.feature.machine : null);
+  let folders = await projectFolders(bb, review.projectId);
+  let hostId = env?.hostId ?? review.feature?.hostId ?? folders[0]?.hostId ?? null;
+  // Else the default checkout of the repo's own project, as a review opened elsewhere has none of its own.
+  if (!hostId) {
+    folders = (await repoProject(bb, review.repo))?.sources.slice().sort((a, b) => Number(b.isDefault) - Number(a.isDefault)) ?? [];
+    hostId = folders[0]?.hostId ?? null;
+  }
+  // BB needs a machine for a new worktree: never ask without one.
+  if (!hostId) throw new Error(await noMachine(bb));
+  const machine = (await machineStatus(bb, hostId))?.name ?? (hostId === review.feature?.hostId ? review.feature.machine : null);
   const folder = folders.find((source) => source.hostId === hostId)?.path ?? env?.path ?? null;
+  // BB fetches a base named origin/<branch> before it makes the worktree, so a head pushed since that clone last fetched
+  // is there; a fork's branch isn't on origin, nor maybe one whose PR facts aren't read yet, so its fixer starts at the
+  // commit, which may need fetching (fixerFailed).
+  const base = review.headFork === null && review.head ? `origin/${review.head}` : sha;
   return {
-    environment: { type: "host", ...hostId ? { hostId } : {}, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: sha } } },
+    environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: base } } },
     said: `in a new worktree at ${short(sha)}${machine ? ` on ${machine}` : ""}`,
     sha, hostId, machine, folder, original: original && { threadId: original.threadId, title: original.title },
   };
 }
 
+/** Why no machine is known for a fixer, naming the machines online to check the repo out on. */
+async function noMachine(bb: BbPluginApi): Promise<string> {
+  const online = (await listMachines(bb).catch(() => [])).filter((machine) => machine.connected).map((machine) => machine.name);
+  return `No machine is known for a thread on this PR: no thread worked on it, it has no folder, and no BB project for its repo has a checkout. Add the repo's checkout to its project in BB${online.length ? ` on one of ${online.join(", ")}` : ", on a machine that's online"}, then send again.`;
+}
+
 /**
- * Why a fixer couldn't start: BB's words, and, as the likeliest cause, the head commit not on that machine yet, with the
- * command that fetches it and the folder to run it in.
+ * Whether BB's words say a commit or ref is missing, as a head commit not fetched yet makes it. BB's managed worktree
+ * runs `git worktree add --no-track -B <branch> <path> <sha>` and fails with git's words after it: for a commit the
+ * repo hasn't, `fatal: invalid reference: <sha>`.
+ */
+const missingRef = (failure: unknown) => /not a valid object|unknown revision|bad revision|invalid reference|not a commit|couldn.t find remote ref|did not match any|no such ref|bad object|needed a single revision|not found/i.test(error(failure));
+
+/**
+ * Why a fixer couldn't start: BB's words, and, when they say a commit is missing, the head commit not on that machine
+ * yet, with the command that fetches it and the folder to run it in.
  */
 export function fixerFailed(review: Pick<ReviewMeta, "number">, place: FixerPlace, what: string, failure: unknown): Error {
+  if (!missingRef(failure)) return new Error(`${what}: ${error(failure)}.`);
   const where = place.folder ? ` in ${inlineCode(homeShort(place.folder))}` : " in a checkout of the repo";
   return new Error(`${what}: ${error(failure)}. If the PR's head commit, ${short(place.sha)}, isn't on ${place.machine ?? "that machine"} yet, run ${inlineCode(`git fetch origin pull/${review.number}/head`)}${where}${place.machine ? ` on ${place.machine}` : ""}, then send again.`);
 }

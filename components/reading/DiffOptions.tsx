@@ -89,9 +89,9 @@ function ComparePage({ onBack, onPicked }: { onBack: () => void; onPicked: () =>
   const { review } = useWorkspace();
   const { commits, error } = useCommits(review.kind === "pr");
   return <>
-    <Button variant="ghost" size="sm" aria-label="Back to Diff options" className={cn("h-8 w-full justify-start gap-1 px-1.5 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={onBack}>
+    {onBack && <Button variant="ghost" size="sm" aria-label="Back to Diff options" className={cn("h-8 w-full justify-start gap-1 px-1.5 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={onBack}>
       <Icon name="ChevronLeft" aria-hidden />Diff options
-    </Button>
+    </Button>}
     <CompareMenu commits={commits} error={error} onPicked={onPicked} />
   </>;
 }
@@ -102,7 +102,7 @@ type Candidate = { ref: string; ahead: number | null; behind: number | null };
  * What a folder's local review is against: Automatic, the base its branch left last, or one you choose, from the bases
  * it weighs or typed; as `bb review --base`. A branch with an open PR is against the PR's base instead.
  */
-function BasePage({ onBack, onPicked }: { onBack: () => void; onPicked: () => void }) {
+function BasePage({ onBack, onPicked }: { onBack?: () => void; onPicked: () => void }) {
   const { review, targetKey } = useWorkspace();
   const rpc = useRpc<typeof rpcContract>();
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
@@ -123,9 +123,9 @@ function BasePage({ onBack, onPicked }: { onBack: () => void; onPicked: () => vo
   const since = (candidate: Candidate) => candidate.ahead === null ? "Your choice" : `${candidate.ahead} ${candidate.ahead === 1 ? "commit" : "commits"} since`;
   const choice = "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-state-hover focus-visible:bg-state-hover focus-visible:outline-none";
   return <>
-    <Button variant="ghost" size="sm" aria-label="Back to Diff options" className={cn("h-8 w-full justify-start gap-1 px-1.5 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={onBack}>
+    {onBack && <Button variant="ghost" size="sm" aria-label="Back to Diff options" className={cn("h-8 w-full justify-start gap-1 px-1.5 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={onBack}>
       <Icon name="ChevronLeft" aria-hidden />Diff options
-    </Button>
+    </Button>}
     <div role="menu" aria-label="Base" aria-busy={busy || undefined} className="flex flex-col">
       <p aria-hidden className="px-2 pb-1 pt-1.5 text-xs font-medium text-muted-foreground">Base</p>
       <button type="button" role="menuitemradio" aria-checked={!chosen} className={cn(choice, TOUCH_CONTROL)} onClick={() => pick(null)}>
@@ -250,4 +250,48 @@ export function DiffOptions({ threads, className }: { threads: boolean; classNam
       </PopoverContent>
     </Popover>
   );
+}
+
+/**
+ * What a folder's diff is really against, as its header and base chip say it: a gone base's last commit (`baseUsed`,
+ * shortened to 7), as the warning under it says, else the base it names.
+ */
+export const diffBase = (feature: { baseRef: string; baseUsed?: string | null }) =>
+  feature.baseUsed ? /^[0-9a-f]{40}/.test(feature.baseUsed) ? feature.baseUsed.slice(0, 7) : feature.baseUsed : feature.baseRef;
+
+/** Where a folder's diff base came from, as its chip and Diff options say it. */
+const baseFromLabel = (feature: { baseFrom?: "pr" | "chosen" | "automatic"; chosenBase?: string }) =>
+  feature.baseFrom === "pr" ? "PR" : feature.baseFrom ?? (feature.chosenBase ? "chosen" : "automatic");
+
+/**
+ * A folder's local review's base in its header, `vs origin/main · 6 commits · automatic`, the commits as the last read
+ * counted them, which opens Diff options' Base list; and, when that read couldn't use the base it names
+ * (`feature.baseNotice`), a warning strip under it with Choose base…, which opens the same list. Nothing for a PR's
+ * review, or a folder that's gone.
+ */
+export function FolderBase() {
+  const { review } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const feature = review.kind === "ref" && review.feature && !review.feature.folderGone ? review.feature : null;
+  if (!feature) return null;
+  const commits = typeof feature.baseCommits === "number" ? ` · ${feature.baseCommits} ${feature.baseCommits === 1 ? "commit" : "commits"}` : "";
+  const against = diffBase(feature);
+  return <div className="space-y-2">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label={`Diff base: ${against}${commits}, ${baseFromLabel(feature)}. Choose another`}
+          className={cn("inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50", TOUCH_CONTROL)}>
+          <span>vs</span><span className="min-w-0 truncate font-mono text-[11px] text-foreground/90">{against}</span><span className="shrink-0 tabular-nums">{commits} · {baseFromLabel(feature)}</span>
+          <Icon name="ChevronDown" className="size-3 shrink-0" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" aria-label="Base" mobileTitle="Base" className="w-80 max-w-[calc(100vw-24px)] p-1">
+        {open && <BasePage onPicked={() => setOpen(false)} />}
+      </PopoverContent>
+    </Popover>
+    {feature.baseNotice && <div role="status" className="flex flex-wrap items-start gap-x-3 gap-y-1.5 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-xs leading-relaxed text-warning-text">
+      <p className="flex min-w-0 flex-1 basis-60 gap-1.5"><Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span className="min-w-0 break-words">{feature.baseNotice}</span></p>
+      <Button size="sm" variant="outline" className={cn("h-7 shrink-0 px-2 text-xs text-foreground", TOUCH_CONTROL)} onClick={() => setOpen(true)}>Choose base…</Button>
+    </div>}
+  </div>;
 }

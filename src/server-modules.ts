@@ -83,10 +83,13 @@ export const SUBCOMMANDS: PluginCliCommandInfo[] = [
   { name: "comment", summary: "List, add, edit, or delete a review's local draft comments; never posts to GitHub", usage: "bb review comment <list | add | edit | delete> <review> [<file>:<line>] [--side LEFT|RIGHT] [--code <text>] [--body <text>] [--severity <severity>] [--evidence <text>] [--pre-existing] [--json]" },
   { name: "summary", summary: "Show or write a review's local review summary and suggested verdict; never posts to GitHub", usage: "bb review summary <review> [--json] | [--body <text> [--suggest APPROVE|COMMENT|REQUEST_CHANGES]]" },
   { name: "list", summary: "List your reviews, in Needs review's order, with whose turn it is", usage: "bb review list [--json]" },
+  { name: "pin", summary: "Pin a review in BB's thread list, after your pinned threads, as bb thread pin does a thread", usage: "bb review pin <review> [--json]" },
+  { name: "unpin", summary: "Unpin a review from BB's thread list, as bb thread unpin does a thread", usage: "bb review unpin <review> [--json]" },
   { name: "ask", summary: "Send a message to a review's agent, relayed from this thread, starting the agent if needed", usage: "bb review ask <review> <text>" },
   { name: "approve", summary: "Line PRs' approvals up in Needs review for the reviewer's click; never posts", usage: "bb review approve <review…> [--body <text>]" },
   { name: "report", summary: "Say what you did with a comment the reviewer sent you, done or declined, or which commit Push pushes", usage: "bb review report <id> done|declined [--note <text>] [--commit <sha>] | --commit <sha>" },
   { name: "ready", summary: "Say you've finished with the comments the reviewer sent you, for them to re-review", usage: "bb review ready [<review>]" },
+  { name: "thread", summary: "Show, set, start or detach a review's implementation thread, the main thread its Sends go to", usage: "bb review thread <review> [--json] | set <review> <thread-id|self> | new <review> [--brief <text>] [--machine <id|name>] [--provider <id>] [--model <id>] [--effort <level>] [--fork] [--with-open-comments] [--json] | detach <review>" },
   { name: "update", summary: "Start a review pass on a review's current diff: guide, focuses and a fresh merge; never posts", usage: "bb review update <review> [--notify]" },
   { name: "result", summary: "Read a review pass's result: pending, complete, incomplete, failed or stale, with its findings", usage: "bb review result <review> [<pass-id>] [--json]" },
   { name: "round", summary: "Deprecated: use update --notify and result", usage: "bb review round start <review> [--retry] | result <review> <round-id>" },
@@ -102,9 +105,9 @@ export const ASSISTANT_TOOL_NAMES = ["read_review_patch", "list_review_files", "
  * The tools that act on GitHub or send to other threads, given besides only while Settings lets the review agent act
  * when asked (reviewAgentActs). Each also checks the knob when it runs, since a running agent keeps the tools it started with.
  */
-export const ASSISTANT_WRITE_TOOL_NAMES = ["submit_review", "post_reply", "resolve_thread", "github_pr", "open_pr", "send_now", "push"];
+export const ASSISTANT_WRITE_TOOL_NAMES = ["submit_review", "post_reply", "resolve_thread", "github_pr", "open_pr", "send_now", "set_main_thread", "start_main_thread", "send_message", "push"];
 // Raise when the review assistant's tools, or their instructions, change.
-export const ASSISTANT_TOOLS = 22;
+export const ASSISTANT_TOOLS = 23;
 
 /** A tool's answer that it failed, with why. */
 export const failed = (text: string): PluginAgentToolResult => ({ content: [{ type: "text", text }], isError: true });

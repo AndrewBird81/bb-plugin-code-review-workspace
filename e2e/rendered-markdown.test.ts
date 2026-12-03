@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { skipBbSetup } from "./bb-setup";
 import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -81,6 +82,7 @@ test.skipIf(!process.env.BB_E2E_URL)("rendered Markdown: toggle, comment on a ch
   await store.savePatch(key, gitPatch(FILE, OLD, NEW));
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1600 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -253,6 +255,7 @@ test.skipIf(!process.env.BB_E2E_URL)("rendered Markdown: toggle, comment on a ch
     expect(errors).toEqual([]);
     // On a phone's touch screen, Show previous always shows, still beside its block.
     const touch = await browser.newPage({ viewport: { width: 390, height: 1600 }, hasTouch: true, isMobile: true });
+    await skipBbSetup(touch);
     touch.setDefaultTimeout(10_000);
     await serve(touch);
     await touch.goto(`${base}/plugins/code-review-workspace/review/${key}`);

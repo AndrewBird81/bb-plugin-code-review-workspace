@@ -65,6 +65,10 @@ function setup(folder: Folder = { files: [{ path: "src/a.ts", body: BODY }] }, t
   /** The PR as gh pr view gives it. */
   const view: Record<string, unknown> = { number: 7, title: "Snooze flaky checks for a day", author: { login: "me" }, baseRefName: "main", headRefName: "feat/qa", url: "https://github.com/acme/api/pull/7", headRefOid: "c0ffee", state: "OPEN" };
   const runGh = vi.fn(async (args: string[]) => {
+    // The repo's open PRs, read for a stacked branch's parent, are a read of their own: none open here.
+    if (args[0] === "pr" && args[1] === "list") return { code: 0, stderr: "", stdout: "[]" };
+    // So are a PR's commits, read for bb review's Diff line: two here.
+    if (args[0] === "api" && /\/pulls\/\d+\/commits/.test(args[2] ?? "")) return { code: 0, stderr: "", stdout: ["a", "b"].map((sha) => JSON.stringify({ sha, at: null, headline: sha })).join("\n") };
     ghCalls.push(args);
     if (args[0] === "pr" && args[1] === "view") return { code: 0, stderr: "", stdout: JSON.stringify(view) };
     if (args[0] === "pr" && args[1] === "diff") return { code: 0, stderr: "", stdout: PR_DIFF };
@@ -100,7 +104,7 @@ test("three subagents sharing their thread's id make one review of the folder, a
   const review = reviews[0]!;
   expect(review).toMatchObject({ kind: "ref", gitRef: "feat/qa", title: "Snooze flaky checks", projectId: "proj_api", sourceThreadId: "main" });
   expect(review.cwd).toBeUndefined();
-  expect(review.feature).toEqual({ environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feat/qa", baseRef: "main", mergeBaseRef: expect.stringMatching(/^[0-9a-f]{40}$/), repo: "acme/api", pausedOn: null, changedFiles: null });
+  expect(review.feature).toEqual({ environmentId: "env1", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/api", branch: "feat/qa", baseRef: "main", mergeBaseRef: expect.stringMatching(/^[0-9a-f]{40}$/), repo: "acme/api", baseFrom: "automatic", baseNotice: null, pausedOn: null, changedFiles: null });
   expect(review.mainThread).toMatchObject({ threadId: "main", environmentId: "env1", origin: "adopted" });
   expect(changedFiles(await s.store.patch(key))).toEqual(["src/a.ts"]);
   await vi.waitFor(() => expect(s.spawns).toHaveLength(1));
@@ -685,6 +689,8 @@ test("a thread on an open PR's branch that the plugin reviews already joins that
   const results = await Promise.all([run(s, "main"), run(s, "sub"), run(s, "main")]);
   expect(results.map((result) => result.exitCode)).toEqual([0, 0, 0]);
   const joined = results.find((result) => result.stdout?.includes("The folder joined it"))!;
+  // Its diff is the PR's: its commits and files as GitHub has them, not the folder's against a local main.
+  expect(joined.stdout).toContain("Diff: 2 commits, 0 files vs main (PR)");
   expect(results.filter((result) => result.stdout?.startsWith(`Opened the review of ~/src/api on MaxBook: api#7`))).toHaveLength(2);
   expect(joined.stdout).toContain(`This folder, ~/src/api on MaxBook, is on the branch of PR #7, which has a review already: api#7 "Snooze flaky checks for a day" (${prKey}). The folder joined it, and nothing was rebuilt: Not pushed yet shows what the folder has that the PR doesn’t on GitHub.`);
   expect(joined.stdout).toContain(`Its main thread is now "Snooze flaky checks" (main).`);
@@ -1801,4 +1807,79 @@ test("read_changes_since_review compares a folder's Send with the folder now, an
   expect(toolText(offline)).toContain("Couldn't read the folder now");
   expect(toolText(offline)).toContain("MaxBook is offline");
   expect(toolText(offline)).not.toMatch(/No changes/);
+});
+
+test("bb review says what the folder's diff is against, and the next candidate with how to choose it", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { mergeBaseBranch: "main" }, refs: { main: { ahead: 40 }, "origin/main": { ahead: 3 }, [BASE_SHA]: { ahead: 3 } } });
+  const started = await run(s, "main");
+  expect(started.stdout).toContain("Diff: 3 commits, 1 file vs origin/main (automatic)");
+  expect(started.stdout).toContain("Next candidate: main, 40 commits back. To diff against it: `bb review --base main`.");
+  await settled(s);
+  const chose = await run(s, "main", ["--base", "main"]);
+  expect(chose.stdout).toContain("vs main (chosen)");
+  expect(chose.stdout).not.toContain("Next candidate");
+});
+
+test("a detached folder, as a jj checkout is, is reviewed: keyed by the branch at its HEAD, else by the folder, and its moving head neither pauses nor renames it", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 }, "origin/main": { ahead: 2 }, "feat/jj": { ahead: 0 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/jj"], selectedBranch: null }) };
+  const started = await run(s, "main");
+  expect(started.exitCode).toBe(0);
+  const bookmark = featureKey("env1", "feat/jj");
+  expect((await s.store.getReview(bookmark))?.feature).toMatchObject({ branch: "feat/jj", detached: true, baseRef: "main" });
+  await settled(s);
+  // jj moves HEAD with each change: off the bookmark, it's the same review, current, never paused or followed.
+  s.folder.refs = { main: { ahead: 3 }, "origin/main": { ahead: 3 } };
+  const check = await checkFeature(s.deps, bookmark);
+  expect(check.state).not.toBe("paused");
+  expect((await s.store.getReview(bookmark))?.feature).toMatchObject({ branch: "feat/jj", pausedOn: null });
+  expect((await s.store.getReview(bookmark))?.feature?.headSha).toBeUndefined();
+  expect((await run(s, "main")).stdout).toContain(`(${bookmark}), as it was`);
+  expect((await s.store.listReviews()).map((r) => r.targetKey)).toEqual([bookmark]);
+  // A detached folder with no branch at HEAD, and none reviewed before, is keyed by the folder.
+  const t = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 } } });
+  t.folder.answers = { branches: () => ({ branches: ["main"], selectedBranch: null }) };
+  expect((await run(t, "main")).exitCode).toBe(0);
+  expect((await t.store.getReview(featureKey("env1", "@detached")))?.feature).toMatchObject({ branch: "@detached", detached: true });
+});
+
+test("a detached folder that moves to another bookmark starts that bookmark's review, not the first one's", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, head: "a1".repeat(20), refs: { main: { ahead: 2 }, "feat/a": { ahead: 0 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/a", "feat/b"], selectedBranch: null }) };
+  await run(s, "main");
+  await settled(s);
+  const a = featureKey("env1", "feat/a");
+  expect((await s.store.getReview(a))?.feature).toMatchObject({ branch: "feat/a", detached: true });
+  // jj new main; jj bookmark create feat/b: feat/b at HEAD, feat/a not.
+  Object.assign(s.folder, { head: "b1".repeat(20), refs: { main: { ahead: 1 }, "feat/a": { ahead: 1, behind: 1 }, "feat/b": { ahead: 0 } } });
+  // feat/a's review waits: the folder isn't on its work.
+  expect(await checkFeature(s.deps, a)).toMatchObject({ state: "paused", branch: "feat/b" });
+  const b = featureKey("env1", "feat/b");
+  expect((await run(s, "main")).stdout).toContain(`Started a review of ~/src/api on MaxBook`);
+  expect((await s.store.getReview(b))?.feature).toMatchObject({ branch: "feat/b", detached: true });
+  expect((await s.store.getReview(a))?.gitRef).toBe("feat/a");
+});
+
+test("a branch's review whose folder then detaches at its commit, as jj colocated does, is the same review, read, not paused", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], head: "e1".repeat(20), refs: { main: { ahead: 2 }, "feat/qa": { ahead: 0 } } });
+  await run(s, "main");
+  await settled(s);
+  s.folder.env = { ...s.folder.env, branchName: null };
+  s.folder.answers = { branches: () => ({ branches: ["main", "feat/qa"], selectedBranch: null }) };
+  expect((await run(s, "main")).stdout).toContain(`(${key}), as it was`);
+  expect((await s.store.getReview(key))?.feature).toMatchObject({ branch: "feat/qa", detached: true });
+  expect((await checkFeature(s.deps, key)).state).not.toBe("paused");
+  // jj moves HEAD off the bookmark: still that review, never a second.
+  Object.assign(s.folder, { head: "e2".repeat(20), refs: { main: { ahead: 3 }, "feat/qa": { ahead: 1 } } });
+  expect((await checkFeature(s.deps, key)).state).not.toBe("paused");
+  expect((await run(s, "main")).stdout).toContain(`(${key}), as it was`);
+  expect((await s.store.listReviews()).map((r) => r.targetKey)).toEqual([key]);
+});
+
+test("a detached folder whose branch at HEAD may be past the branches BB listed says so, keyed by the folder", async () => {
+  const s = setup({ files: [{ path: "src/a.ts", body: BODY }], env: { branchName: null }, refs: { main: { ahead: 2 } } });
+  s.folder.answers = { branches: () => ({ branches: ["main"], branchesTruncated: true, selectedBranch: null }) };
+  const started = await run(s, "main");
+  expect(started.stdout).toContain("BB listed only some of its branches, so a branch at HEAD may have been missed");
+  expect(await s.store.getReview(featureKey("env1", "@detached"))).toBeTruthy();
 });

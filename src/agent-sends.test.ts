@@ -30,11 +30,10 @@ const STARTS_TURNS = [
  */
 const ALLOWED: Record<string, { count: number; why: string }> = {
   "src/asking.ts": { count: 2, why: "sendToAgent and spawnAgent, which mark what they send" },
-  "src/fix-handoff.ts": { count: 1, why: "spawns a fixer, Fix in a new thread" },
   "src/focus-run.ts": { count: 2, why: "spawns a hidden focus worker and nudges it, never a review agent" },
   "src/generate.ts": { count: 2, why: "spawns the guide writer, and keeps bb.sdk.threads to stop it once the plugin is disposed" },
   "src/learning.ts": { count: 2, why: "spawns the Suggest instructions worker, through an alias" },
-  "src/loop.ts": { count: 2, why: "Send: to the review's main thread, never one of the plugin's agents, or a fresh one it spawns" },
+  "src/loop.ts": { count: 4, why: "Send: to the review's main thread, never one of the plugin's agents, or a fresh one it spawns, Fix in a new thread among them; and a folder's main thread forked for New implementation agent, then sent its brief" },
   "src/own-pr.ts": { count: 2, why: "forks the thread that wrote your PR as its fixer, and sends the fork its first message" },
   "src/push.ts": { count: 1, why: "Push: tells the review's main thread, never one of the plugin's agents, to commit, or to push" },
   "src/review-pass.ts": { count: 3, why: "spawns a pass's hidden merge thread, nudges it once, and sends receipts only to subscribers, never one of the plugin's agents" },
