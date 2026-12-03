@@ -100,8 +100,12 @@ export async function fixerPlace(bb: BbPluginApi, store: AsyncStore, review: Rev
   if (!hostId) throw new Error(await noMachine(bb));
   const machine = (await machineStatus(bb, hostId))?.name ?? (hostId === review.feature?.hostId ? review.feature.machine : null);
   const folder = folders.find((source) => source.hostId === hostId)?.path ?? env?.path ?? null;
+  // BB fetches a base named origin/<branch> before it makes the worktree, so a head pushed since that clone last fetched
+  // is there; a fork's branch isn't on origin, nor maybe one whose PR facts aren't read yet, so its fixer starts at the
+  // commit, which may need fetching (fixerFailed).
+  const base = review.headFork === null && review.head ? `origin/${review.head}` : sha;
   return {
-    environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: sha } } },
+    environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: base } } },
     said: `in a new worktree at ${short(sha)}${machine ? ` on ${machine}` : ""}`,
     sha, hostId, machine, folder, original: original && { threadId: original.threadId, title: original.title },
   };
