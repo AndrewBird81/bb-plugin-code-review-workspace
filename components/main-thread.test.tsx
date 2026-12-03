@@ -93,7 +93,8 @@ test("The review bar shows the main thread beside the diff, and ⋯ goes to it i
   expect(panelTabCalls(page)).toEqual(["openTab:main"]);
   const slot = renderPanelTab(app, "main", "br-1", options);
   const tab = await slot.findByRole("region", { name: "Main thread" });
-  expect(within(tab).getByRole("heading", { level: 2 }).textContent).toBe("Main thread");
+  // Its header names the review it's for, as BB's title bar may be another pane's.
+  expect(within(tab).getByRole("heading", { level: 2 }).textContent).toBe("Main thread · api:feat/snooze");
   const chat = await within(tab).findByTestId("bb-thread-chat");
   expect(chat.dataset).toMatchObject({ threadId: "coder", variant: "compact", permissionPolicy: "inherit" });
   // Which thread, on which machine, and that it's working now, so a Send waits.
@@ -108,23 +109,33 @@ test("The review bar shows the main thread beside the diff, and ⋯ goes to it i
   page.lifecycle.unmount();
 });
 
-test("on a phone, the dock's Main thread goes to the main thread", async () => {
-  const { page, bar } = await renderReview(folderReview, [390, 844]);
+test("on a phone, the dock's Main thread opens its tab, which BB's panel draws over the page, and ⋯ goes to the main thread", async () => {
+  const { app, page, bar, options } = await renderReview(folderReview, [390, 844]);
   const dock = within(page.getByRole("group", { name: "Review commands" }));
-  expect(dock.queryByRole("button", { name: "Main thread" })).toBeNull();
+  fireEvent.click(dock.getByRole("button", { name: "Main thread" }));
+  expect(panelTabCalls(page)).toEqual(["openTab:main"]);
+  // The tab's thread line stays one row at 390px: its name cut at its end, the actions never wrapping under it.
+  const slot = renderPanelTab(app, "main", "br-1", options);
+  const tab = await slot.findByRole("region", { name: "Main thread" });
+  await within(tab).findByRole("button", { name: "Main thread options" });
+  const line = tab.querySelector<HTMLElement>("[data-thread-line]")!;
+  expect(line.className.split(" ")).not.toContain("flex-wrap");
+  expect(within(line).getByText("Build snooze").closest(".truncate")).toBeTruthy();
+  slot.lifecycle.unmount();
   fireEvent.click(await findReviewAction(page, "Go to main thread ↗"));
   expect(page.inspection.navigateCalls).toEqual([{ method: "toThread", threadId: "coder" }]);
-  expect(page.queryByRole("dialog", { name: "Main thread" })).toBeNull();
   page.lifecycle.unmount();
   bar.lifecycle.unmount();
 });
 
-test("a review with no main thread, or with Send to thread off, has no Main thread tab", async () => {
+test("a review with no main thread keeps its Main thread tab, which is the picker, and ⋯ offers Choose main thread; with Send to thread off there's none", async () => {
   const { app, page, bar } = await renderReview({ ...folderReview, mainThread: null, sourceThreadId: null }, [1440, 1000]);
   await bar.findByRole("button", { name: "Agent" });
   expect(bar.queryByRole("button", { name: "Go to main thread" })).toBeNull();
-  expect(bar.queryByRole("button", { name: "Main thread" })).toBeNull();
-  // BB's panel doesn't list the tab either; it does beside a review with one.
+  fireEvent.click(bar.getByRole("button", { name: "Main thread" }));
+  expect(panelTabCalls(page)).toEqual(["openTab:main"]);
+  fireEvent.click(await findReviewAction(page, "Choose main thread…"));
+  expect(panelTabCalls(page)).toEqual(["openTab:main", "openTab:main"]);
   const visible = (subPath: string) => {
     const tab = app.tabs.find((registration) => registration.id === "main")!;
     const probe = renderSlot({ component: () => <p>{String(tab.useVisible!({ subPath } as never))}</p> }, {}, {});
@@ -132,11 +143,13 @@ test("a review with no main thread, or with Send to thread off, has no Main thre
     probe.lifecycle.unmount();
     return text;
   };
-  expect(visible("br-1")).toBe("false");
+  expect(visible("br-1")).toBe("true");
   page.lifecycle.unmount();
   bar.lifecycle.unmount();
   const off = await renderReview(folderReview, [390, 844], { getPreferences: () => ({ preferences: { ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, revision: 0 }) });
-  await waitFor(() => expect(within(off.page.getByRole("group", { name: "Review commands" })).queryByRole("button", { name: "Go to main thread" })).toBeNull());
+  const dock = within(off.page.getByRole("group", { name: "Review commands" }));
+  await waitFor(() => expect(dock.queryByRole("button", { name: "Main thread" })).toBeNull());
+  expect(dock.queryByRole("button", { name: "Go to main thread" })).toBeNull();
   off.page.lifecycle.unmount();
   off.bar.lifecycle.unmount();
 });
@@ -147,26 +160,73 @@ async function renderTab(review: Record<string, unknown>, rpc: Record<string, un
   const { WorkspaceProvider } = await import("../lib/workspace-context");
   const { testWorkspace } = await import("./draft-tray.test-support");
   const { MainThreadPanel } = await import("./MainThreadPanel");
-  const api = testWorkspace(review.targetKey as string, { review: review as any, mainThread: { threadId: "coder", title: "Build snooze", machine: "MaxBook" } });
+  const main = (review as { mainThread?: unknown }).mainThread ? { threadId: "coder", title: "Build snooze", machine: "MaxBook" } : null;
+  const api = testWorkspace(review.targetKey as string, { review: review as any, mainThread: main, panel: { view: null, open: opened, toggle: () => {}, close: () => {} } });
   const component = () => <WorkspaceProvider api={api}><MainThreadPanel active /></WorkspaceProvider>;
   return renderSlot({ component }, {}, { rpc: rpc as any, sidebarThreads: { threads } as any });
 }
+/** What the tab asked the review's panel to open. */
+const opened = vi.fn();
+/** A thread as searchThreads gives it. */
+const found = (id: string, title: string, over: Record<string, unknown> = {}) => ({ id, title, project: "api", projectId: "p1", folder: "~/src/api", machine: "MaxBook", status: "idle", archived: false, linked: null, here: false, ...over });
 const listed = (id: string, displayTitle: string, over: Record<string, unknown> = {}) => ({ id, displayTitle, projectId: "p1", status: "idle", isHidden: false, isArchived: false, environment: { id: "env1" }, ...over });
 
-test("Change main thread lists the threads working in the folder, and the one you choose gets your Sends from now on", async () => {
+test("Change main thread is the one picker: the review's own threads first, then its folder's, then its project's, each with its machine and Working now; the one you choose gets your Sends", async () => {
   const setMainThread = vi.fn(async () => ({ ok: true }));
   const getSourceThread = vi.fn(() => MAIN);
-  const slot = await renderTab(folderReview, { getSourceThread, setMainThread }, [
-    listed("coder", "Build snooze"), listed("docs", "Fix the docs", { status: "active" }), listed("away", "Elsewhere", { environment: { id: "env9" } }),
-    listed("agent", "Review agent", { isHidden: true }), listed("old", "Old work", { isArchived: true }),
-  ]);
+  const near = [found("coder", "Build snooze", { linked: "main", here: true }), found("before", "First try", { linked: "before", projectId: "p2", project: "web", machine: null }),
+    found("docs", "Fix the docs", { status: "active", here: true }), found("other", "Elsewhere")];
+  const searchThreads = vi.fn(async ({ groups }: { groups: string[] }) => ({ threads: near, groups: {
+    near, ...groups.includes("others") ? { others: [found("web", "Web work", { projectId: "p2", project: "web" })] } : {},
+    ...groups.includes("archived") ? { archived: [found("old", "Old work", { archived: true, projectId: "p2", project: "web" })] } : {},
+  } }));
+  const slot = await renderTab(folderReview, { getSourceThread, setMainThread, searchThreads }, [listed("coder", "Build snooze")]);
   fireEvent.click(await slot.findByRole("button", { name: "Change main thread" }));
   const menu = within(await slot.findByRole("menu", { name: "Change main thread" }));
-  expect(menu.getAllByRole("menuitemradio").map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([["Build snooze", "true"], ["Fix the docsWorking now", "false"]]);
+  await menu.findByRole("menuitemradio", { name: /Fix the docs/ });
+  const groups = menu.getAllByRole("group").map((group) => [group.getAttribute("aria-label"), within(group).getAllByRole("menuitemradio").map((item) => item.textContent)]);
+  expect(groups).toEqual([
+    ["This review’s threads", ["Build snoozeMaxBook", "First tryBefore · web"]],
+    ["In this folder", ["Fix the docsMaxBook · Working now"]],
+    ["In this project", ["ElsewhereMaxBook"]],
+  ]);
+  expect(menu.getByRole("menuitemradio", { name: /^Build snooze/ }).getAttribute("aria-checked")).toBe("true");
+  expect(searchThreads).toHaveBeenCalledWith({ query: "", targetKey: "br-1", groups: ["near"] });
+  // Other projects and Archived ask again, in the same one call as the rest.
+  fireEvent.click(menu.getByRole("menuitem", { name: "Other projects" }));
+  expect(await menu.findByRole("menuitemradio", { name: /Web work/ })).toBeTruthy();
+  fireEvent.click(menu.getByRole("menuitem", { name: "Archived" }));
+  expect((await menu.findByRole("menuitemradio", { name: /Old work/ })).textContent).toBe("Old workMaxBook · web · Archived");
+  expect(searchThreads).toHaveBeenLastCalledWith({ query: "", targetKey: "br-1", groups: ["near", "others", "archived"] });
+  expect(searchThreads).toHaveBeenCalledTimes(3);
+  // From the search box, ↓ goes into the list.
+  const search = slot.getByRole("searchbox", { name: "Search threads" });
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(document.activeElement?.textContent).toBe("Build snoozeMaxBook");
   fireEvent.click(menu.getByRole("menuitemradio", { name: /Fix the docs/ }));
   await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "br-1", threadId: "docs" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Your Sends go to Fix the docs now."));
   await waitFor(() => expect(getSourceThread).toHaveBeenCalledTimes(2));
+  slot.lifecycle.unmount();
+});
+
+test("the picker searches as you type, keeping the last results while the next load", async () => {
+  let answer: (() => void) | null = null;
+  const searchThreads = vi.fn(async ({ query }: { query: string }) => {
+    if (query) await new Promise<void>((resolve) => { answer = resolve; });
+    const threads = query ? [found("docs", "Fix the docs")] : [found("other", "Elsewhere")];
+    return { threads, groups: { near: threads } };
+  });
+  const slot = await renderTab({ ...folderReview, mainThread: null }, { searchThreads });
+  expect(await slot.findByRole("menuitemradio", { name: /Elsewhere/ })).toBeTruthy();
+  fireEvent.change(slot.getByRole("searchbox", { name: "Search threads" }), { target: { value: "docs" } });
+  await waitFor(() => expect(searchThreads).toHaveBeenLastCalledWith({ query: "docs", targetKey: "br-1", groups: ["near"] }), { timeout: 2000 });
+  // Still the last results, marked busy, not "Finding threads…".
+  expect(slot.getByRole("menuitemradio", { name: /Elsewhere/ })).toBeTruthy();
+  expect(slot.queryByText("Finding threads…")).toBeNull();
+  expect(slot.getByRole("menu", { name: "Choose main thread" }).getAttribute("aria-busy")).toBe("true");
+  answer!();
+  expect(await slot.findByRole("menuitemradio", { name: /Fix the docs/ })).toBeTruthy();
   slot.lifecycle.unmount();
 });
 
@@ -221,15 +281,38 @@ test("an ask of the Main thread tab that BB doesn't open goes, rather than open 
   slot.lifecycle.unmount();
 });
 
-test("Change main thread can start a fresh thread here, which gets your Sends from then on", async () => {
-  const setMainThread = vi.fn(async () => ({ ok: true }));
-  const slot = await renderTab(folderReview, { getSourceThread: () => MAIN, setMainThread }, [listed("coder", "Build snooze")]);
-  fireEvent.click(await slot.findByRole("button", { name: "Change main thread" }));
-  const menu = within(await slot.findByRole("menu", { name: "Change main thread" }));
-  expect(menu.getAllByRole("menuitemradio")).toHaveLength(1);
-  fireEvent.click(menu.getByRole("menuitem", { name: "Start a fresh thread here" }));
-  await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "br-1", fresh: true }));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started a fresh thread: your Sends go there now."));
+const PLAN = { brief: "Work on this review’s changes: read what’s changed so far.", where: "in ~/src/api", hostId: "h1", machine: "MaxBook", chooseMachine: false,
+  agent: { providerId: "codex", model: "gpt-6", reasoningLevel: "low" }, openComments: 2, letPush: false, theirs: null, old: null, problem: null };
+
+test("with no main thread, the tab says so, New main thread… first: its form is seeded by the server, and starts the thread with what you chose", async () => {
+  const setMainThread = vi.fn(async () => ({ ok: true, threadId: "new1" }));
+  const setLetPush = vi.fn(async () => ({ ok: true }));
+  const newThreadPlan = vi.fn(async () => PLAN);
+  const slot = await renderTab({ ...folderReview, mainThread: null }, { setMainThread, setLetPush, newThreadPlan, searchThreads: async () => ({ threads: [found("docs", "Fix the docs", { here: true })], groups: { near: [found("docs", "Fix the docs", { here: true })] } }) });
+  expect(await slot.findByText(/^No thread works on this yet\./)).toBeTruthy();
+  const buttons = slot.getAllByRole("button").map((button) => button.textContent);
+  // The button names the form it opens.
+  expect(buttons[0]).toBe("New main thread…");
+  expect(await slot.findByRole("menu", { name: "Choose main thread" })).toBeTruthy();
+  fireEvent.click(slot.getByRole("button", { name: "New main thread…" }));
+  const form = within(await slot.findByRole("dialog", { name: "New main thread" }));
+  const brief = await form.findByRole("textbox", { name: "Brief" }) as HTMLTextAreaElement;
+  expect(brief.value).toBe(PLAN.brief);
+  expect(form.getByText("Starts in ~/src/api on MaxBook.")).toBeTruthy();
+  expect(form.getByTestId("bb-provider-model-picker")).toBeTruthy();
+  expect(form.queryByRole("combobox", { name: "Machine" })).toBeNull();
+  fireEvent.change(brief, { target: { value: "Fix the retries." } });
+  fireEvent.click(form.getByRole("checkbox", { name: "Include open comments (2)" }));
+  fireEvent.click(form.getByRole("checkbox", { name: "Let it push when done" }));
+  fireEvent.click(form.getByRole("button", { name: "Start thread" }));
+  await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "br-1", fresh: true, brief: "Fix the retries.", letPush: true, withOpenComments: true }));
+  // Kept as the review's only once the thread started.
+  await waitFor(() => expect(setLetPush).toHaveBeenCalledWith({ targetKey: "br-1", letPush: true }));
+  expect(setMainThread.mock.invocationCallOrder[0]).toBeLessThan(setLetPush.mock.invocationCallOrder[0]);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started a new main thread: your Sends go there now."));
+  // Its chat shows in the tab.
+  expect(opened).toHaveBeenCalledWith("main");
+  expect(slot.queryByRole("dialog", { name: "New main thread" })).toBeNull();
   slot.lifecycle.unmount();
 });
 
@@ -247,7 +330,7 @@ test("a main thread that's archived shows its conversation with no box to write 
 /** What Watch, on a Send's toast, opened beside the review. */
 const watched = vi.fn();
 /** A draft comment's card in Comments, its row opened, in a review whose main thread is `coder`, with `links`. */
-async function renderCard(rpc: Record<string, unknown>, comment: Record<string, unknown> = {}, links: Partial<ReviewLinks> = {}) {
+async function renderCard(rpc: Record<string, unknown>, comment: Record<string, unknown> = {}, links: Partial<ReviewLinks> = {}, main: unknown = { threadId: "coder", title: "Build snooze", machine: "MaxBook" }) {
   fakeSize(1440, 1000);
   await loadPluginApp(() => import("../app"));
   const { DraftTray } = await import("./draft-tray.test-support");
@@ -255,7 +338,7 @@ async function renderCard(rpc: Record<string, unknown>, comment: Record<string, 
   const draft = { targetKey: "k", verdict: "COMMENT", body: "", comments: [{ file: "src/a.ts", line: 2, side: "RIGHT", body: "Rename this.", ...comment }] };
   updateComments("k", { expanded: "draft:src/a.ts:2:RIGHT" });
   const component = () => <ReviewLinksContext.Provider value={{ status: { posts: false, own: true }, editor: null, ...links }}>
-    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder" } as any} workspace={{ mainThread: { threadId: "coder", title: "Build snooze", machine: "MaxBook" }, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
+    <DraftTray targetKey="k" activeChapterId="c1" activeFiles={["src/a.ts"]} reviewRevision="r1" isLocal review={{ targetKey: "k", kind: "ref", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } } as any} workspace={{ mainThread: main as any, panel: { view: null, open: watched, toggle: () => {}, close: () => {} } }} />
   </ReviewLinksContext.Provider>;
   const slot = renderSlot({ component }, {}, { rpc: { setReviewPresence: () => ({ ok: true }), getReviewerNotes: () => ({ body: "", revision: 0 }), getDraft: () => ({ draft, stale: [], discussions: [] }), getSourceThread: () => MAIN, ...rpc } as any });
   await slot.findByText("Draft saved");
@@ -295,15 +378,74 @@ test("a sent comment says which Send carried it, to which thread, on its row, an
   expect(card.queryByRole("button", { name: /^Send now/ })).toBeNull();
 });
 
-test("on your PR whose folder a fixer took over, Change offers a fresh thread, not one here: the server starts a fixer at the PR's head", async () => {
-  const setMainThread = vi.fn(async () => ({ ok: true }));
-  const rehomed = { ...folderReview, targetKey: "pr-12", kind: "pr", repo: "acme/api", number: 12, ownPr: true,
-    feature: { ...folderReview.feature, environmentId: "env_fix", workBranch: "bb/fix" }, mainThread: { threadId: "coder", environmentId: "env_fix", origin: "fresh", since: 2, fixer: { sha: "a".repeat(40), at: 2 } } };
-  const slot = await renderTab(rehomed, { getSourceThread: () => MAIN, setMainThread }, [listed("coder", "Build snooze", { environment: { id: "env_fix" } })]);
-  fireEvent.click(await slot.findByRole("button", { name: "Change main thread" }));
-  const menu = within(await slot.findByRole("menu", { name: "Change main thread" }));
-  expect(menu.queryByRole("menuitem", { name: "Start a fresh thread here" })).toBeNull();
-  fireEvent.click(menu.getByRole("menuitem", { name: "Start a fresh thread" }));
-  await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "pr-12", fresh: true }));
+test("on someone else's PR with no folder, the form chooses the machine for a worktree at its head and warns; a refusal keeps the form", async () => {
+  const setMainThread = vi.fn(async () => ({ ok: false, error: "MaxBook is offline." }));
+  const pr = { ...folderReview, targetKey: "pr-12", kind: "pr", repo: "acme/api", number: 12, author: "dana", feature: undefined, mainThread: null };
+  const slot = await renderTab(pr, { setMainThread, searchThreads: async () => ({ threads: [] }), listMachines: async () => ({ machines: [{ hostId: "h1", name: "MaxBook", connected: true, server: true }, { hostId: "h2", name: "Studio", connected: true, server: false }] }),
+    newThreadPlan: async () => ({ ...PLAN, where: "in a new worktree at aaaaaaa on MaxBook", chooseMachine: true, theirs: "This is @dana’s PR, not yours. Your review on GitHub stays as it is." }) });
+  fireEvent.click(await slot.findByRole("button", { name: "New main thread…" }));
+  const form = within(await slot.findByRole("dialog", { name: "New main thread" }));
+  expect(await form.findByText("Starts in a new worktree at aaaaaaa on MaxBook.")).toBeTruthy();
+  expect(form.getByText(/This is @dana’s PR, not yours\. .* A push puts commits on their branch\./)).toBeTruthy();
+  const machine = await form.findByRole("combobox", { name: "Machine" });
+  await waitFor(() => expect(within(machine).getAllByRole("option").map((option) => option.textContent)).toEqual(["MaxBook", "Studio"]));
+  fireEvent.change(machine, { target: { value: "h2" } });
+  fireEvent.click(form.getByRole("button", { name: "Start thread" }));
+  await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "pr-12", fresh: true, brief: PLAN.brief, machine: "h2" }));
+  expect((await form.findByRole("alert")).textContent).toBe("MaxBook is offline.");
+  expect(slot.getByRole("dialog", { name: "New main thread" })).toBeTruthy();
   slot.lifecycle.unmount();
+});
+
+test("the main thread's ⋯: New implementation agent hands over, or forks; Send a message asks first on someone else's PR; Earlier threads go to each; Detach asks", async () => {
+  const setMainThread = vi.fn(async () => ({ ok: true, threadId: "new1" }));
+  const sendMessage = vi.fn()
+    .mockResolvedValueOnce({ ok: false, warning: "This is @dana’s PR, not yours.", offers: ["anyway"] })
+    .mockResolvedValueOnce({ ok: true, delivery: "sent", threadId: "coder", title: "Build snooze" });
+  const detachMainThread = vi.fn(async () => ({ ok: true }));
+  const mainThreadInfo = vi.fn(async () => ({ review: "br-1", mainThreadId: "coder", title: "Build snooze", state: "open", machine: "MaxBook", folder: "~/src/api", setBy: "picker",
+    implementers: [{ threadId: "first", title: "First try", until: Date.UTC(2026, 10, 3, 12) }], openSends: [], waitsOnThreadId: null }));
+  const slot = await renderTab(folderReview, { getSourceThread: () => MAIN, setMainThread, sendMessage, detachMainThread, mainThreadInfo, newThreadPlan: async () => ({ ...PLAN, old: { threadId: "coder", title: "Build snooze" } }) }, [listed("coder", "Build snooze")]);
+  const menu = async () => {
+    fireEvent.click(await slot.findByRole("button", { name: "Main thread options" }));
+    return within(await slot.findByRole("menu", { name: "Main thread options" }));
+  };
+  // Earlier threads, with when each stopped, and ↗.
+  let options = await menu();
+  fireEvent.click(await options.findByRole("menuitem", { name: "Earlier threads (1)" }));
+  fireEvent.click(options.getByRole("menuitem", { name: /First try/ }));
+  expect(slot.inspection.navigateCalls).toEqual([{ method: "toThread", threadId: "first" }]);
+  // New implementation agent: the old thread named, fresh by default, Fork as an option.
+  options = await menu();
+  fireEvent.click(options.getByRole("menuitem", { name: "New implementation agent…" }));
+  const form = within(await slot.findByRole("dialog", { name: "New implementation agent" }));
+  expect((await form.findByText(/^Takes over from/)).textContent).toBe("Takes over from Build snooze, with the comments out with it. That thread stays as it is.");
+  fireEvent.click(form.getByRole("checkbox", { name: /^Fork it instead/ }));
+  expect(form.queryByTestId("bb-provider-model-picker")).toBeNull();
+  fireEvent.click(form.getByRole("button", { name: "Fork thread" }));
+  await waitFor(() => expect(setMainThread).toHaveBeenCalledWith({ targetKey: "br-1", fresh: true, brief: PLAN.brief, fork: true }));
+  // Send a message: someone else's PR asks first.
+  options = await menu();
+  fireEvent.click(options.getByRole("menuitem", { name: "Send a message…" }));
+  const message = within(await slot.findByRole("dialog", { name: "Send a message" }));
+  fireEvent.change(message.getByRole("textbox", { name: "Message" }), { target: { value: "Rebase first." } });
+  fireEvent.click(message.getByRole("button", { name: "Send" }));
+  fireEvent.click(await message.findByRole("button", { name: "Send anyway" }));
+  await waitFor(() => expect(sendMessage).toHaveBeenLastCalledWith({ targetKey: "br-1", text: "Rebase first.", force: true }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Sent your message to Build snooze."));
+  // Detach asks, then detaches.
+  options = await menu();
+  fireEvent.click(options.getByRole("menuitem", { name: "Detach…" }));
+  const confirm = within(await slot.findByRole("dialog", { name: "Detach the main thread?" }));
+  fireEvent.click(confirm.getByRole("button", { name: "Detach" }));
+  await waitFor(() => expect(detachMainThread).toHaveBeenCalledWith({ targetKey: "br-1" }));
+  slot.lifecycle.unmount();
+});
+
+test("with no main thread, a card's Send now… opens the Main thread tab, the picker, rather than send anywhere unchosen", async () => {
+  const sendNow = vi.fn();
+  const card = await renderCard({ sendNow }, {}, {}, null);
+  fireEvent.click(card.getByRole("button", { name: "Send now…" }));
+  expect(watched).toHaveBeenCalledWith("main");
+  expect(sendNow).not.toHaveBeenCalled();
 });

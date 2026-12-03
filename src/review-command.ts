@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ReviewMeta } from "./store";
 import { parseTarget, prReviewKey, reviewNamed, targetKey } from "./targets";
-import { ensureGitHeaders } from "./patch";
+import { changedFiles, ensureGitHeaders } from "./patch";
 import { beginGuide, guideWriterUnavailable } from "./generate";
 import { readPrSnapshot } from "./pr-snapshot";
 import { rebuildReview, upToDate } from "./rereview";
@@ -17,8 +17,9 @@ import {
 } from "./gh";
 import type { AsyncStore } from "./store-queue";
 import { defaultName, NAME_LIMIT } from "../lib/review-name";
-import { identityIn, placeFacts, type PlaceFacts } from "./review-places";
+import { identityIn, placeFacts, repoProject, type PlaceFacts } from "./review-places";
 import { runFeatureCommand } from "./feature-review";
+import { SUBCOMMANDS } from "./server-modules";
 
 interface Deps {
   bb: BbPluginApi;
@@ -33,6 +34,12 @@ const usage = (list: boolean) => [
   "       bb review comment <list | add | edit | delete> …   (see bb review comment --help)",
   "       bb review summary <review> [--body <text>] …        (see bb review summary --help)",
   ...list ? ["       bb review list [--json]                             (see bb review list --help)"] : [],
+  "       bb review pin|unpin <review> [--json]               (see bb review pin --help)",
+  "       bb review thread <review> [set | new | detach] …    (see bb review thread --help)",
+  "       bb review update <review> [--notify]                (see bb review update --help)",
+  "       bb review result <review> [<pass-id>] [--json]      (see bb review result --help)",
+  "       bb review report <id> done|declined …               (see bb review report --help)",
+  "       bb review ready [<review>]                          (see bb review ready --help)",
   "       bb review ask <review> <text>                       (see bb review ask --help)",
   "       bb review round <start | result> …                  (see bb review round --help)",
   "       bb review approve <review…> [--body <text>]         (see bb review approve --help)",
@@ -40,7 +47,7 @@ const usage = (list: boolean) => [
   "",
   "  With no PR or ref, it reviews this thread's folder: its committed, uncommitted and new files on its branch, on any",
   "  machine. One review per folder and branch, addressed to the thread that started it; run again, it opens as it is.",
-  "  A git ref named comment, summary, list, ask, round, approve or storage is given as refs/heads/<name>.",
+  `  A git ref named ${SUBCOMMANDS.filter(({ name }) => name !== "review").map(({ name }) => name).join(", ").replace(/, ([^,]+)$/, " or $1")} is given as refs/heads/<name>.`,
   "  A review's id, as api:feat-x or web#12, or its key, opens that review as it is.",
   "  --base     with a ref, reviews it as git diff <base>...<ref>. With no PR or ref, the base this folder's review keeps:",
   "             saved with the review, and read again now; '' goes back to the automatic base, what the branch left last.",
@@ -49,6 +56,20 @@ const usage = (list: boolean) => [
   "  --name     your name for the review, shown in bb instead of the PR's title or the ref; '' puts that back. GitHub, and the agents, keep the PR's title.",
 ].join("\n");
 const CONTEXT_LIMIT = 12_000;
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/**
+ * What `bb review <ref>` says of its diff: how many commits and files, against what. A range's base is its left side,
+ * `--base`'s is the base; a single ref is the diff of the checkout against it. All are named, so chosen.
+ */
+async function refDiffLine(git: Deps["gh"]["runGit"], gitRef: string, base: string | undefined, patch: string, cwd: string | undefined): Promise<string> {
+  const range = gitRef.match(/^(.+?)\.\.\.?(.*)$/);
+  const [from, to] = range ? [range[1]!, range[2] || "HEAD"] : base ? [base, gitRef] : [gitRef, "HEAD"];
+  const counted = await git(["rev-list", "--count", `${from}..${to}`, "--"], { cwd });
+  const commits = counted.code === 0 && /^\d+$/.test(counted.stdout.trim()) ? `${plural(Number(counted.stdout.trim()), "commit")}, ` : "";
+  return `Diff: ${commits}${plural(changedFiles(patch).length, "file")} vs ${from} (chosen)`;
+}
 
 /** The refusal a review's own agent gets for a command on another review. */
 export const NOT_OWN_REVIEW = "This agent can change only its own review.";
@@ -169,7 +190,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     if (!patch.trim()) return { exitCode: 1, stderr: "No changes found for that target." };
 
     if (context !== undefined) await tx.setReviewContext(key, context.trim() || null);
-    // The thread that ran it made the change, unless it's this plugin's own agent; a later run from another thread replaces it.
+    // Kept as history only: opening a review isn't linking it, so the thread that ran it isn't its main thread.
     if (ctx.threadId && ownReview === undefined) await tx.setLifecycle(key, { sourceThreadId: ctx.threadId, sourceThreadAt: now });
 
     // A review already building, or showing this diff, just opens; another existing one rebuilds as Re-review does.
@@ -180,6 +201,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     const current = !!existing && !building && await upToDate(tx, existing, meta.headSha, patch);
     if (building || current) {
       if (existing!.userArchivedAt) await tx.setLifecycle(key, { userArchivedAt: null });
+      if (existing!.projectId !== meta.projectId) await tx.saveReview({ ...existing!, projectId: meta.projectId });
     } else if (existing) {
       await recordPrState(tx, key, prState);
       run = await rebuildReview(deps, tx, meta, patch, { unattended });
@@ -190,7 +212,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
       await recordPrState(tx, key, prState);
       await tx.unignoreDiscovery(key);
       // The panel refetches on the realtime signal.
-      run = await beginGuide(deps.bb, tx, deps.store, key, ctx.projectId!, { unattended });
+      run = await beginGuide(deps.bb, tx, deps.store, key, meta.projectId, { unattended });
     }
 
     // A link to the review where BB has an address for its app.
@@ -216,6 +238,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     const lines = [current ? `The review of ${which} is up to date. ${open} to review it.`
       : building ? `The review of ${which} is already building. ${open} ${watch}.`
       : `Review started for ${which}. ${open} ${watch}.`];
+    if (diffLine) lines.push(diffLine);
     if (unnamed) lines.push("Removed your name for the review.");
     if (context !== undefined && !context.trim()) lines.push("Removed the review's context.");
     else if (context !== undefined) lines.push(
@@ -229,6 +252,8 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     // Open pages hear of a review started, rebuilding, or back from Archive at once, not when its guide is done.
     return { exitCode: 0, stdout: lines.join("\n"), told: !(building || current) || !!existing!.userArchivedAt || name !== undefined };
   };
+  /** A local ref's `Diff:` line, so an agent can check what it's against. */
+  let diffLine: string | undefined;
   let done: Awaited<ReturnType<typeof finish>> | undefined;
   /** Settings, when GitHub must say first whether the PR's author lets agents start. */
   let asking: ReviewPreferences | undefined;
@@ -256,6 +281,8 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
       return { exitCode: 1, stderr: error instanceof Error ? error.message : "Couldn't load the PR." };
     }
     const { pr } = snapshot;
+    // A PR's review belongs to its repo's project, wherever it was run from; none: the caller's.
+    meta.projectId = (await repoProject(deps.bb, repo))?.id ?? ctx.projectId;
     Object.assign(meta, {
       number: target.number, repo, title: pr.title, author: pr.author?.login,
       base: pr.baseRefName, head: pr.headRefName, url: pr.url, gitRef: `${pr.baseRefName}...${pr.headRefName}`,
@@ -284,6 +311,7 @@ export async function runReviewCommand(deps: Deps, argv: string[], ctx: Ctx, own
     patch = diff.stdout;
     meta.gitRef = target.base ? `${target.base}...${target.gitRef}` : target.gitRef;
     meta.base = target.base;
+    diffLine = await refDiffLine(deps.gh.runGit, target.gitRef, target.base, patch, cwd);
   }
 
   if (!done) {

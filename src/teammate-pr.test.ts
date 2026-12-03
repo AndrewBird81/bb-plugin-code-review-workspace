@@ -152,7 +152,7 @@ test("a teammate's PR has no main thread, Sends or feature to show", async () =>
 test("a Send on a teammate's PR warns first, and sent anyway, never changes what Submit posts", async () => {
   const { store, call } = await teammatePr();
   // You ran bb review in a thread of yours for it, which is where a Send goes.
-  await store.setLifecycle(KEY, { sourceThreadId: "coder" });
+  await store.setLifecycle(KEY, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch(KEY, "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n x\n-y\n+z\n");
   for (const line of [1, 2]) await store.upsertDraftComment(KEY, { file: "a.ts", line, side: "RIGHT", body: `Line ${line}.` });
   const before = JSON.stringify(toGithubReviewPayload(await store.getDraft(KEY), false, false, true));
@@ -166,7 +166,7 @@ test("a Send on a teammate's PR warns first, and sent anyway, never changes what
 
 test("on a teammate's PR, its threads on GitHub never go with a Send: your review answers them", async () => {
   const { store, call } = await teammatePr();
-  await store.setLifecycle(KEY, { sourceThreadId: "coder" });
+  await store.setLifecycle(KEY, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   expect(await call("sendNow", { targetKey: KEY, comment: { threadId: "t-mine" }, force: true })).toMatchObject({ ok: false, error: expect.stringContaining("Only your own PR's threads") });
   expect(await call("sendToSourceThread", { targetKey: KEY, comments: [], threads: ["t-mine"], force: true }).catch((error: Error) => error.message)).toContain("Only your own PR's threads");
   expect((await store.getReview(KEY))!.threadSends).toBeUndefined();
@@ -176,7 +176,7 @@ test("on a teammate's PR, Submit after a Send of 2 comments posts exactly what i
   /** Two draft comments and a summary, Sent first or not, then Submit: what gh was given to post. */
   const posted = async (sendFirst: boolean) => {
     const { store, call } = await teammatePr();
-    await store.setLifecycle(KEY, { sourceThreadId: "coder" });
+    await store.setLifecycle(KEY, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
     await store.savePatch(KEY, "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n x\n-y\n+z\n");
     for (const line of [1, 2]) await store.upsertDraftComment(KEY, { file: "a.ts", line, side: "RIGHT", body: `Line ${line}.` });
     await store.setVerdict(KEY, "COMMENT", "Two asks.");

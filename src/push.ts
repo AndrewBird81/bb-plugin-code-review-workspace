@@ -259,7 +259,7 @@ async function openPrAfter(deps: Deps, key: string, found = false) {
  * What Push answers: what it asked the thread, to commit, to push, or to push anyway; or `note`, nothing was asked; or
  * `warning`, it waits for your choice; or an error.
  */
-type Started = { ok: boolean; error?: string; warning?: string; note?: string; delivery?: "sent" | "queued"; asked?: "commit" | "push" | "anyway"; at?: number };
+type Started = { ok: boolean; error?: string; warning?: string; note?: string; delivery?: "sent" | "queued"; asked?: "commit" | "push" | "anyway"; at?: number; noThread?: true };
 
 const BUSY = (run: PushRun | null) => run?.state === "committing" || run?.state === "pushing" ? `Push is waiting on the main thread already, to ${run.state === "committing" ? "commit" : "push"}. ${run.state === "committing" ? "Cancel" : "Stop waiting"} in Finish review, then Push again.` : null;
 
@@ -307,7 +307,7 @@ export async function startPush(deps: Deps, targetKey: string, { force = false, 
     thenOpenPr = run.thenOpenPr === true;
   }
   const main = await mainThreadLink(deps, targetKey).catch(() => null);
-  if (!main) return { ok: false, error: "This review has no main thread to commit and push. Choose one in Main thread." };
+  if (!main) return { ok: false, error: "This review has no main thread to commit and push. Choose one, then Push.", noThread: true };
   if (main.state !== "open") return { ok: false, error: `${main.title ?? "The main thread"} is ${main.state === "archived" ? "archived. Unarchive it" : "deleted. Start a fresh thread from Main thread"}, then Push.` };
   const run: PushRun = { state: "committing", at: Date.now(), threadId: main.threadId, repo: place.repo, head: place.head, ...pastBehind ? { pastBehind: true as const } : {}, ...pastTheirs ? { pastTheirs: true as const } : {}, ...thenOpenPr ? { thenOpenPr: true as const } : {} };
   const claimed = await swapPush(deps, targetKey, BUSY, run);
@@ -442,7 +442,7 @@ async function readAfter(deps: Deps & Pick<ServeDeps, "sync">, thread: { id: str
   const { store, gh } = deps;
   if (!(await store.getPreferences()).preferences.knobs.sendToThread) return;
   const reviews = (await store.listReviews()).filter((review) => !review.archivedAt && !review.userArchivedAt
-    && (review.push?.threadId === thread.id || (review.mainThread?.threadId ?? review.sourceThreadId) === thread.id));
+    && (review.push?.threadId === thread.id || review.mainThread?.threadId === thread.id));
   for (const review of reviews) {
     const place = pushPlace(review);
     if (typeof place === "string") continue;

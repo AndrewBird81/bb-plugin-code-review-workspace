@@ -65,7 +65,7 @@ function host(threads: Record<string, T> = { coder: { title: "Retry uploads" } }
 /** Your own PR acme/web#12, sent to `coder`, with two draft comments. */
 async function ownPr(store: AsyncStore, over: Record<string, unknown> = {}) {
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: "alice", head: "retry-uploads", headSha: "abc1234def5678", status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder", sourceThreadAt: 1, ...over });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1, ...over });
   await store.savePatch("pr-1", PATCH);
   await store.upsertDraftComment("pr-1", { ...B2, body: "Why change b?" });
   await store.upsertDraftComment("pr-1", { ...A3, body: "Name this better." });
@@ -227,12 +227,16 @@ test("a Send queued behind a busy thread's turn is queued until the thread takes
 
 test("Change main thread's Start a fresh thread here starts one in the folder, told what it's for, and makes it the main thread", async () => {
   const f = await folderReview();
-  expect(await f.harness.behavior.callRpc("setMainThread", { targetKey: f.key, fresh: true })).toEqual({ ok: true });
+  expect(await f.harness.behavior.callRpc("setMainThread", { targetKey: f.key, fresh: true })).toMatchObject({ ok: true });
   const [spawn] = f.calls("threads.spawn");
   expect(spawn).toMatchObject({ projectId: "proj_api", environment: { type: "reuse", environmentId: "env1" }, title: "Fixes for api:feat/qa · Snooze flaky checks" });
-  expect(spawn.prompt).toMatch(/^Review api:feat\/qa "Snooze flaky checks" on MaxBook in `\/Users\/me\/src\/api`, from Code Review Workspace:\nYou're this review's main thread now: I'll send my comments here, each with an id and how to report on it\.\n\nStay on `feat\/qa`\.\n\nDon't push, open or update a PR, or change anything on GitHub unless I ask in this thread\.$/);
-  expect((await f.store.getReview(f.key))!.mainThread).toMatchObject({ threadId: "fresh", origin: "fresh" });
+  expect(spawn.prompt).toMatch(/^Review api:feat\/qa "Snooze flaky checks" on MaxBook in `\/Users\/me\/src\/api`, from Code Review Workspace:\nYou take over from @thread:main as this review's implementation thread: I'll send my comments here, each with an id and how to report on it\.\n\nStay on `feat\/qa`\.\n\nDon't push, open or update a PR, or change anything on GitHub unless I ask in this thread\.$/);
+  const review = (await f.store.getReview(f.key))!;
+  expect(review.mainThread).toMatchObject({ threadId: "fresh", origin: "fresh", setBy: "picker" });
+  // The thread before stays, unarchived, an implementer.
+  expect(review.implementers).toEqual([expect.objectContaining({ threadId: "main", until: expect.any(Number) })]);
   expect(f.calls("threads.send")).toHaveLength(0);
+  expect(f.calls("threads.archive")).toHaveLength(0);
 });
 
 test("Send now sends one comment with an id, as its own Send", async () => {
@@ -525,7 +529,7 @@ test("a local review's approval names the review, its summary only when you add 
   const h = host();
   const store = await startPlugin(h.bb);
   await store.saveReview({ targetKey: "ref-1", kind: "ref", gitRef: "main...feature", status: "ready", createdAt: 1, projectId: "p1", cwd: "/repo" });
-  await store.setLifecycle("ref-1", { sourceThreadId: "coder" });
+  await store.setLifecycle("ref-1", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch("ref-1", PATCH);
   await store.setVerdict("ref-1", "APPROVE", "  No blocking issues.  ");
   const revision = await reviewRevision(store, "ref-1");
@@ -537,15 +541,15 @@ test("a local review's approval names the review, its summary only when you add 
 test("Change main thread takes a live thread in the folder and keeps the one before; it refuses archived threads, other folders and the plugin's own", async () => {
   const f = await folderReview({ threads: { old: { title: "Old", environmentId: "env1", archivedAt: 3 }, mine: { title: "Review agent", environmentId: "env1", originPluginId: "code-review-workspace", visibility: "hidden" }, fixer: { title: "Fixes for api:feat/qa", environmentId: "env1", originPluginId: "code-review-workspace" } } });
   const set = (threadId: string) => f.harness.behavior.callRpc("setMainThread", { targetKey: f.key, threadId }) as Promise<any>;
-  expect(await set("old")).toEqual({ ok: false, error: "Old is archived. Unarchive it in BB first, or choose another." });
-  expect(await set("away")).toEqual({ ok: false, error: "That thread works in another folder. Choose one working in ~/src/api." });
+  expect(await set("old")).toEqual({ ok: false, error: "Old is archived. Unarchive it first (`bb thread unarchive old`), or choose another." });
+  expect(await set("away")).toMatchObject({ ok: false, error: expect.stringMatching(/^That thread works in another folder. Choose one working in ~\/src\/api: start one there with `bb review thread new .*`, or with `bb thread spawn --environment env1`/) });
   expect(await set("mine")).toMatchObject({ ok: false, error: expect.stringContaining("Code Review Workspace’s agents") });
   await f.store.setAssistantThread(f.key, "other");
   expect(await set("other")).toMatchObject({ ok: false, error: expect.stringContaining("Code Review Workspace’s agents") });
   await f.store.clearAssistantThread(f.key);
   // A fix thread the plugin started is one you can send to.
   expect(await set("fixer")).toEqual({ ok: true });
-  expect(await set("nope")).toEqual({ ok: false, error: "That thread was deleted. Choose another." });
+  expect(await set("nope")).toEqual({ ok: false, error: expect.stringContaining("That thread was deleted. Choose another, or start one with `bb review thread new") });
   expect(await set("other")).toEqual({ ok: true });
   const review = (await f.store.getReview(f.key))!;
   expect(review.mainThread).toMatchObject({ threadId: "other", environmentId: "env1", origin: "adopted" });
@@ -573,11 +577,11 @@ test("with Send to thread off, nothing is offered or sent", async () => {
 test("a review whose thread is the plugin's own agent, or with none, has no main thread to send to", async () => {
   const h = host();
   const store = await startPlugin(h.bb);
-  await ownPr(store, { sourceThreadId: null });
+  await ownPr(store, { sourceThreadId: null, mainThread: null });
   expect(await call(h.harness, "getSourceThread", { targetKey: "pr-1" })).toEqual({ thread: null });
   expect(await call(h.harness, "sendNow", { targetKey: "pr-1", comment: A3 })).toMatchObject({ ok: false, error: expect.stringContaining("no main thread") });
   await store.setAssistantThread("pr-1", "coder");
-  await store.setLifecycle("pr-1", { sourceThreadId: "coder" });
+  await store.setLifecycle("pr-1", { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   expect(await call(h.harness, "getSourceThread", { targetKey: "pr-1" })).toEqual({ thread: null });
   expect(h.sends()).toHaveLength(0);
 });

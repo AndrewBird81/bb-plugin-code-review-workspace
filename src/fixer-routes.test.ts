@@ -79,6 +79,8 @@ const inPrFolder = (went: Went): Cell => ({ went, checkOut: false, note: false, 
 const MOVED = "Check out the branch `retry-uploads`, or stay on it if it's already checked out. I reviewed commit `1f2e3d4`.";
 const movedFolder = (went: Went): Cell => ({ went, checkOut: true, note: false, refspec: false, says: MOVED });
 const fixNew: Cell = { went: "fresh", checkOut: true, note: false, refspec: false };
+/** Fix in a new thread is a Send to a new thread (1.18.0): on a PR with no folder of its own, a fixer at its head, as Start a fresh thread starts. */
+const fixNewAtHead = toFixer("fixer", true);
 const OPEN = "the main thread is open: a Send goes to it, whatever you choose, as a stale popover or send_now may";
 const NONE_OPEN = "no former thread is open to pick, so it's a Send";
 
@@ -100,35 +102,35 @@ const TABLE: Record<State, Record<Route, Cell>> = {
   "own-none": {
     send: { went: "choice" }, later: toFixer("thread:spawned1"), rest: same("send", "nothing was sent, so it asks as a first Send does"), "send-now": { went: "choice" }, agent: { went: "choice" },
     "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("start-fresh", "no thread wrote the PR: a fork is a fresh fixer"),
-    unarchive: same("send", "no thread to unarchive: it asks"), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    unarchive: same("send", "no thread to unarchive: it asks"), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
   "own-rehomed": {
     send: toFixer("thread:fixer1"), later: toFixer("thread:fixer1"), rest: same("send", OPEN), "send-now": toFixer("thread:fixer1"), agent: toFixer("thread:fixer1"),
-    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
   "own-rehomed-archived": {
     send: { went: "choice" }, later: toFixer("thread:spawned1"), rest: { went: "choice" }, "send-now": { went: "choice" }, agent: { went: "choice" },
-    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: toFixer("fork", true), unarchive: toFixer("thread:fixer1"), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: toFixer("fork", true), unarchive: toFixer("thread:fixer1"), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
   "own-fork-unsent": {
     // Nothing reached the fork: the first Send to it is its brief.
     send: toFixer("thread:forked1", true), later: toFixer("thread:forked1"), rest: same("send", OPEN), "send-now": toFixer("thread:forked1", true), agent: toFixer("thread:forked1", true),
-    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
   "own-fixer-unmade": {
     send: toFixer("thread:fixer2"), later: toFixer("thread:fixer2"), rest: same("send", OPEN), "send-now": toFixer("thread:fixer2"), agent: toFixer("thread:fixer2"),
-    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
   "own-two-fixers": {
     send: toFixer("thread:fixer2"), later: toFixer("thread:fixer2"), rest: same("send", OPEN), "send-now": toFixer("thread:fixer2"), agent: toFixer("thread:fixer2"),
     "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("send-now", OPEN), unarchive: same("send-now", OPEN),
     // Picked again, the first fixer is still one.
-    pick: toFixer("thread:fixer1"), "fix-new": fixNew,
+    pick: toFixer("thread:fixer1"), "fix-new": fixNewAtHead,
   },
   "teammate-none": {
     send: { went: "choice" }, later: toFixer("thread:spawned1"), rest: same("start-fresh", "on a teammate's PR, Send the rest starts a fresh fixer, asking nothing"), "send-now": { went: "choice" }, agent: { went: "choice" },
     "start-fresh": toFixer("fixer", true), "after-start": toFixer("thread:spawned1"), fork: same("start-fresh", "Fork is only for your own PRs: a fresh fixer"),
-    unarchive: same("send", "no thread to unarchive: it asks"), pick: same("send", NONE_OPEN), "fix-new": fixNew,
+    unarchive: same("send", "no thread to unarchive: it asks"), pick: same("send", NONE_OPEN), "fix-new": fixNewAtHead,
   },
 };
 
@@ -235,11 +237,11 @@ async function run(state: State, route: Route): Promise<{ went: Went; text: stri
   }
   if (route === "start-fresh") {
     const mark = t.counts();
-    expect(await t.rpc("setMainThread", { fresh: true })).toEqual({ ok: true });
+    expect(await t.rpc("setMainThread", { fresh: true })).toMatchObject({ ok: true });
     return t.since(mark, null);
   }
   if (route === "after-start") {
-    expect(await t.rpc("setMainThread", { fresh: true })).toEqual({ ok: true });
+    expect(await t.rpc("setMainThread", { fresh: true })).toMatchObject({ ok: true });
     return go({ comments: [B], force: true });
   }
   if (route === "pick") {

@@ -2,8 +2,8 @@
 // BB's own Changed files, and the Review tab beside a thread linked to a review: its id and name, its comments with where
 // each stands, the review agent's chat, and Review ↗.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { experimental_Icon as HostIcon, experimental_usePluginId, ThreadChat, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { ExperimentalThreadContextSegmentInput, ExperimentalThreadContextSegmentProps, ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
+import { experimental_DetailRow as DetailRow, experimental_Icon as HostIcon, experimental_usePluginId, ThreadChat, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import type { ExperimentalThreadContextSegmentInput, ExperimentalThreadContextSegmentProps, ExperimentalThreadInfoProps, ExperimentalThreadRowMetadataProps, ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "../src/rpc-contract";
 import type { publicContract } from "../src/public-contract";
@@ -13,13 +13,14 @@ import { useReviewLinks } from "../lib/review-links";
 import type { ReviewItem } from "../lib/review-state";
 import { askToShowComment, askToShowNotPushed } from "../lib/workspace-store";
 import { AgentDock } from "./AgentDock";
+import { DetachConfirm } from "./MainThreadPicker";
 import { SettingsProvider } from "../lib/settings";
-import { noteThreadEnvironment, threadReview, useFolderStatus, useThreadLinks } from "../lib/thread-links";
+import { mainThreadOf, noteThreadEnvironment, threadReview, useFolderStatus, useThreadLinks, type ThreadLinks } from "../lib/thread-links";
 import { reviewInView, switchHint } from "../lib/commands";
 import { cn } from "../lib/utils";
 import { CommentRow } from "./comments/CommentRow";
 import { ReviewTitle } from "./ReviewIdChip";
-import { TOUCH_CONTROL } from "./touch";
+import { TOUCH_CONTROL, TOUCH_TARGET } from "./touch";
 import { Button } from "./ui/button";
 import { Icon } from "./ui/icon";
 
@@ -69,12 +70,15 @@ function SegmentButton({ label, name, title, busy, goes = false, onClick }: { la
 }
 
 /**
- * The folder's review, by how many of its comments are open: "Review · 2 open ↗", or "Review ↗" with none. It goes to
- * the review, as Main thread ↗ on the review's page comes back.
+ * The folder's review, by how many of its comments are open: "Review · 2 open ↗", or "Review ↗" with none, led by
+ * "Main thread · " on the thread that is its main thread. It goes to the review, as Main thread ↗ on the review's page
+ * comes back.
  */
-function OpenReviewButton({ targetKey, busy, onClick }: { targetKey: string; busy: boolean; onClick: () => void }) {
+function OpenReviewButton({ targetKey, main = false, busy, onClick }: { targetKey: string; main?: boolean; busy: boolean; onClick: () => void }) {
   const open = useThreadReview(targetKey)?.open;
-  return <SegmentButton label={open ? `Review · ${open} open` : "Review"} name={open === undefined ? undefined : open ? `Review, ${comments(open)} open` : "Review, no comments open"}
+  // The thread is this review's main thread: it gets the review's Sends.
+  const lead = main ? "Main thread · " : "";
+  return <SegmentButton label={`${lead}${open ? `Review · ${open} open` : "Review"}`} name={open === undefined ? undefined : `${main ? "Main thread of this review. " : ""}${open ? `Review, ${comments(open)} open` : "Review, no comments open"}`}
     title={switchHint("Go to this review")} busy={busy} goes onClick={onClick} />;
 }
 
@@ -107,7 +111,7 @@ export function ReviewChangesSegment({ threadId, environment }: ExperimentalThre
       toast.error("Couldn’t reach Code Review Workspace to start the review. Try again.");
     } finally { setBusy(false); }
   }
-  if (link) return <OpenReviewButton targetKey={link.targetKey} busy={false} onClick={() => show(link.targetKey)} />;
+  if (link) return <OpenReviewButton targetKey={link.targetKey} main={link.main === threadId} busy={false} onClick={() => show(link.targetKey)} />;
   return <SegmentButton label={busy ? "Starting review…" : "Review changes"} title="Review this folder’s changes" busy={busy} onClick={() => void go()} />;
 }
 
@@ -129,16 +133,16 @@ export function ReviewTab({ threadId, environment }: ExperimentalThreadTabProps)
   const link = links && threadReview(links, threadId, environment?.id ?? null);
   if (!links) return <Notice>Loading the review…</Notice>;
   if (!link) return <Notice>This thread’s review is gone. Use Review changes below to start a new one.</Notice>;
-  return <SettingsProvider><ReviewPane key={link.targetKey} targetKey={link.targetKey} /></SettingsProvider>;
+  return <SettingsProvider><ReviewPane key={link.targetKey} targetKey={link.targetKey} main={link.main === threadId} /></SettingsProvider>;
 }
 
 const PART = "text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground";
 
 /**
- * The review in a thread's tab: its id and name with Review ↗; its comments, each with where it stands (Open, Sent
+ * The review in a thread's tab: its id and name with Review ↗, and Detach on the thread that's its main thread; its comments, each with where it stands (Open, Sent
  * to the main thread, Done, Resolved…), which open the review; and the review agent's chat, BB's own.
  */
-function ReviewPane({ targetKey }: { targetKey: string }) {
+function ReviewPane({ targetKey, main = false }: { targetKey: string; main?: boolean }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const read = useThreadReview(targetKey);
@@ -165,12 +169,15 @@ function ReviewPane({ targetKey }: { targetKey: string }) {
   const show = (item: CommentItem) => { if (item.kind === "draft") askToShowComment(targetKey, item.comment); open(); };
   // Two panes can show the same review.
   const commentsId = useId();
+  const [detaching, setDetaching] = useState(false);
   return (
     <section aria-label="Review" className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-start gap-2 border-b border-border py-2 pl-3 pr-1.5">
         <h2 className="flex min-w-0 flex-1 items-start gap-1.5 pt-1 text-sm font-medium">{read ? <ReviewTitle review={read.review} /> : "Review"}</h2>
+        {main && <Button variant="ghost" size="sm" aria-label="Detach from review" className={cn("h-7 shrink-0 px-2 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={() => setDetaching(true)}>Detach</Button>}
         <Button variant="ghost" size="sm" aria-label="Go to review" className={cn("h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground", TOUCH_CONTROL)} onClick={open}>Review<Icon name="ArrowUpRight" className="size-3.5" aria-hidden /></Button>
       </div>
+      <DetachConfirm targetKey={targetKey} open={detaching} title="this thread" onOpenChange={setDetaching} onDetached={() => {}} />
       <section aria-labelledby={commentsId} className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto border-b border-border px-3 py-2.5">
         <h3 id={commentsId} className={PART}>Comments{!!read?.open && <span className="font-normal normal-case tracking-normal"> · {read.open} open</span>}</h3>
         {!draft ? <p role="status" className="text-sm text-muted-foreground">Loading the comments…</p>
@@ -187,4 +194,40 @@ function ReviewPane({ targetKey }: { targetKey: string }) {
       </section>
     </section>
   );
+}
+
+/** A review as a thread names it: its id, as its pages lead with it, else its key. */
+const reviewId = (link: { targetKey: string; id?: string }) => link.id ?? link.targetKey;
+
+/**
+ * In a thread's Info tab: "Main thread  api#4512 ↗", the label BB's, one id per review it's the main thread of, each going to that
+ * review. A thread that was a review's main thread before says nothing.
+ */
+export function MainThreadOfRow({ threadId }: ExperimentalThreadInfoProps) {
+  const links = useThreadLinks();
+  const navigate = useBbNavigate();
+  const of = links ? mainThreadOf(links, threadId) : [];
+  if (!of.length) return null;
+  // BB's label column is narrow: "Main thread of" was cut to "Main thread…". The value says which review.
+  return <DetailRow label="Main thread" icon="Code" align="start">
+    <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5">
+      {of.map((link) => <button key={link.targetKey} type="button" title="Go to this review" onClick={() => navigate.toPluginPanel("review", { subPath: link.targetKey })}
+        className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-sm font-mono text-xs text-foreground underline decoration-border underline-offset-4 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50", TOUCH_TARGET)}>
+        <span className="truncate">{reviewId(link)}</span><Icon name="ArrowUpRight" className="size-3 shrink-0" aria-hidden />
+      </button>)}
+    </span>
+  </DetailRow>;
+}
+
+/** The sidebar's row metadata reads the plugin's index of reviews once, for every row. */
+export const useMainThreadMarks = () => useThreadLinks();
+
+/** On a thread's row in BB's thread list: a small "Main thread" mark, its tooltip naming the reviews. Clicks open the thread. */
+export function MainThreadMark({ thread, data }: ExperimentalThreadRowMetadataProps<ThreadLinks | null>) {
+  const of = data ? mainThreadOf(data, thread.id) : [];
+  if (!of.length) return null;
+  const names = of.map(reviewId).join(", ");
+  return <span title={`Main thread of ${names}`} aria-label={`Main thread of ${names}`} className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+    <Icon name="Code" className="size-3 shrink-0" aria-hidden /><span className="truncate">Main thread{of.length > 1 ? ` · ${of.length}` : ""}</span>
+  </span>;
 }

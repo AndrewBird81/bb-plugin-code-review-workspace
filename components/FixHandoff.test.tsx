@@ -43,7 +43,8 @@ test("on your own PR, Fix in a new thread starts a thread with the comments you 
   fireEvent.click(picks.getByRole("checkbox", { name: /src\/b\.ts:9/ }));
   fireEvent.click(slot.getByRole("button", { name: "Start thread" }));
   await waitFor(() => expect(startFixThread).toHaveBeenCalledWith({ targetKey: "k", comments: [{ file: "src/a.ts", line: 2, side: "RIGHT" }] }));
-  const started = await within(slot.getByRole("region", { name: "Fix in a new thread" })).findByRole("status");
+  // With Send to thread on, it's the Main thread region, though there's no main thread yet.
+  const started = await within(slot.getByRole("region", { name: "Send to the main thread" })).findByRole("status");
   expect(started.textContent).toBe("Started a thread: Fix review comments: #12 Retry ↗");
   fireEvent.click(within(started).getByRole("button", { name: "Fix review comments: #12 Retry" }));
   expect(slot.inspection.navigateCalls).toContainEqual({ method: "toThread", threadId: "t9" });
@@ -64,10 +65,16 @@ test("a local review offers it too, and a failed start says why in the panel", a
   slot.lifecycle.unmount();
 });
 
-test("someone else's PR with no main thread doesn't offer it, and with no comments chosen it can't start", async () => {
+test("someone else's PR with no main thread offers Send, which opens the picker, and Fix in a new thread; off, neither; with no comments chosen it can't start", async () => {
   const other = await renderTray({}, {});
-  expect(other.queryByRole("button", { name: "Fix in a new thread" })).toBeNull();
+  const region = within(other.getByRole("region", { name: "Send to the main thread" }));
+  expect(region.getByText("No main thread yet: choose the thread working on this, or start one.")).toBeTruthy();
+  fireEvent.click(region.getByRole("button", { name: "Send 2 to main thread…" }));
+  expect(region.getByRole("button", { name: "Fix in a new thread" })).toBeTruthy();
   other.lifecycle.unmount();
+  const off = await renderTray({}, {}, {}, comments, "", { sendToThread: false });
+  expect(off.queryByRole("region", { name: "Send to the main thread" })).toBeNull();
+  off.lifecycle.unmount();
   const own = await renderTray({}, { ownPr: true });
   fireEvent.click(own.getByRole("button", { name: "Fix in a new thread" }));
   for (const box of own.getAllByRole("checkbox")) fireEvent.click(box);
@@ -75,7 +82,7 @@ test("someone else's PR with no main thread doesn't offer it, and with no commen
   own.lifecycle.unmount();
 });
 
-const local = { review: { targetKey: "k", kind: "ref", gitRef: "HEAD", sourceThreadId: "coder" }, isLocal: true };
+const local = { review: { targetKey: "k", kind: "ref", gitRef: "HEAD", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } }, isLocal: true };
 const open = (over: Record<string, unknown> = {}) => () => ({ thread: { threadId: "coder", title: "Retry uploads", state: "open", machine: "MaxBook", ...over } });
 
 test("a main thread with no title BB's list or the review knows is called Main thread", async () => {
@@ -149,7 +156,7 @@ test("Fix in a new thread that left out a comment not on GitHub yet says how to 
   const slot = await renderTray({ startFixThread }, { ownPr: true });
   fireEvent.click(slot.getByRole("button", { name: "Fix in a new thread" }));
   fireEvent.click(slot.getByRole("button", { name: "Start thread" }));
-  expect((await within(slot.getByRole("region", { name: "Fix in a new thread" })).findByRole("status")).textContent)
+  expect((await within(slot.getByRole("region", { name: "Send to the main thread" })).findByRole("status")).textContent)
     .toBe("Started a thread: Fixes for web#12 ↗. 1 isn’t on GitHub yet: change Main thread to a thread in its folder to send it.");
   slot.lifecycle.unmount();
   // With Send comments to the main thread off, there's no Change main thread: it says to turn it on.
@@ -224,7 +231,7 @@ test("the picker shows each comment's first line as its card reads, and says a b
 
 test("on someone else's PR, Let it push when done pushes back once before it's on, and your draft for GitHub stays", async () => {
   const setLetPush = vi.fn(async () => ({ ok: true }));
-  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder" }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
+  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
   const slot = await renderTray({ getSourceThread: open(), setLetPush }, teammate);
   fireEvent.click(await slot.findByRole("button", { name: "Send 2 to main thread" }));
   const picks = within(slot.getByRole("group", { name: "Comments to send" }));
@@ -245,7 +252,7 @@ test("on someone else's PR, Let it push when done pushes back once before it's o
 
 test("a folder that joined someone else's PR's review still asks before Let it push when done is on", async () => {
   const setLetPush = vi.fn(async () => ({ ok: true }));
-  const joined = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder", feature: { environmentId: "env1", joinedAt: 5 } }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
+  const joined = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, feature: { environmentId: "env1", joinedAt: 5 } }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
   const slot = await renderTray({ getSourceThread: open(), setLetPush }, joined);
   fireEvent.click(await slot.findByRole("button", { name: "Send 2 to main thread" }));
   const picks = within(slot.getByRole("group", { name: "Comments to send" }));
@@ -259,7 +266,7 @@ test("on someone else's PR with a main thread, Send and Fix in a new thread warn
   const warning = { ok: false, warning: "This is @alice’s PR, not yours. Your review on GitHub stays as it is.", offers: ["anyway"] };
   const sendToSourceThread = vi.fn().mockResolvedValueOnce(warning).mockResolvedValueOnce({ ok: true, delivery: "sent", title: "Retry uploads", threadId: "coder" });
   const startFixThread = vi.fn().mockResolvedValueOnce({ ...warning, warning: `${warning.warning} Start a thread to fix it anyway?` });
-  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder" }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
+  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } }, workspace: { mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
   const slot = await renderTray({ getSourceThread: open(), sendToSourceThread, startFixThread }, teammate);
   const region = within(await slot.findByRole("region", { name: "Send to the main thread" }));
   fireEvent.click(region.getByRole("button", { name: "Send 2 to main thread" }));
@@ -377,7 +384,7 @@ test("with Finish review showing on a PR, Send and Let it push are outlined, so 
   // The tray shows Comments beside Finish review, which the page doesn't: its Finish review button isn't counted.
   const filled = (slot: Awaited<ReturnType<typeof renderTray>>) => slot.getAllByRole("button").filter((button) => button.className.includes("bg-primary ") && button.textContent !== "Finish review").map((button) => button.textContent);
   const finishing = { view: "finish" as const, open: () => {}, toggle: () => {}, close: () => {} };
-  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder" }, workspace: { panel: finishing, mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
+  const teammate = { review: { targetKey: "k", kind: "pr", author: "alice", sourceThreadId: "coder", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } }, workspace: { panel: finishing, mainThread: { threadId: "coder", title: "Retry uploads", machine: null } } };
   const slot = await renderTray({ getSourceThread: open(), setLetPush: vi.fn(async () => ({ ok: true })) }, teammate);
   fireEvent.click(await slot.findByRole("button", { name: "Send 2 to main thread" }));
   const picks = within(slot.getByRole("group", { name: "Comments to send" }));

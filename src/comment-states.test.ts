@@ -55,7 +55,7 @@ async function sentThree({ own = true, send = true } = {}) {
   } as any });
   const store = await startPlugin(bb);
   await store.saveReview({ targetKey: KEY, kind: "pr", repo: "acme/web", number: 12, title: "Retry uploads", author: own ? "me" : "alice", base: "main", head: "retry", headSha: "sha2", status: "ready", createdAt: 1, projectId: "p1" });
-  await store.setLifecycle(KEY, { ownPr: own, prState: "OPEN", sourceThreadId: "coder", sourceThreadAt: 1 });
+  await store.setLifecycle(KEY, { ownPr: own, prState: "OPEN", mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1 });
   await store.savePatch(KEY, PATCH);
   for (const line of [1, 2, 3, 4]) await store.upsertDraftComment(KEY, { ...at(line), body: `Line ${line}.` });
   const call = (method: string, input: unknown) => harness.behavior.callRpc(method, input) as Promise<any>;

@@ -15,7 +15,7 @@ import { useAskedNotPushed } from "../lib/workspace-store";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() }, Toaster: () => null }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-type Link = { targetKey: string; createdAt: number; main: string | null; threads: string[]; folder: { environmentId: string; branch: string; paused: boolean } | null };
+type Link = { targetKey: string; id?: string; createdAt: number; main: string | null; threads: string[]; folder: { environmentId: string; branch: string; paused: boolean } | null };
 /** The folder's git status as BB's Git plugin answers its keyed `status`: `files` changed, on `branch`. */
 const gitStatus = (folders: Record<string, { files: number; branch?: string | null } | "not_applicable">) => ({ keys }: { keys: string[] }) =>
   Object.fromEntries(keys.map((key) => {
@@ -59,6 +59,10 @@ test("a host without the thread slots loads the plugin as before, with each slot
   // The review page's Review agent and Main thread, then a thread's Review tab.
   const page = { kind: "nav-panel", panelId: "review" };
   expect(all.tabs.map((tab) => [tab.id, tab.context, tab.availability])).toEqual([["agent", page, "fixed"], ["main", page, "fixed"], ["review", { kind: "thread" }, "fixed"]]);
+  // A main thread's Info row and its mark on its row in BB's list.
+  expect(all.threadInfoRows.map((row) => [row.id, row.group, row.order])).toEqual([["main-thread-of", "1_thread", 50]]);
+  expect(all.threadRowMetadata.map((item) => item.id)).toEqual(["main-thread-of"]);
+  for (const slot of ["experimental_threadInfoRow", "experimental_threadRowMetadata"]) expect((await loadPluginApp(without(slot))).tabs).toHaveLength(3);
   for (const slot of ["experimental_threadContextSegment", "experimental_tab"]) {
     const loaded = await loadPluginApp(without(slot));
     expect(loaded.navPanels.map((panel) => panel.id)).toEqual(["review"]);
@@ -194,12 +198,49 @@ test("the line above the message box and the Review tab go to the same review, t
   const links: Link[] = [{ targetKey: "br-led", createdAt: 1, main: "lead", threads: ["lead"], folder: null }, folderReview("env-both")];
   const props = { threadId: "lead", projectId: "p1", environment: { id: "env-both" }, segments: [], isExpanded: false, onToggle: () => {} };
   const segment = renderSlot({ component: ReviewChangesSegment }, props, { rpc: handlers({ folders: { "env-both": { files: 1 } }, links }) });
-  fireEvent.click(await segment.findByRole("button", { name: /^Review, / }));
+  // It says the thread is that review's main thread.
+  const button = await segment.findByRole("button", { name: /^Main thread of this review\. Review, / });
+  expect(button.textContent).toBe("Main thread · Review · 2 open");
+  fireEvent.click(button);
   expect(segment.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-led" } }]);
   cleanup();
-  const tab = renderSlot({ component: ReviewTab }, { threadId: "lead", environment: { id: "env-both" } }, { rpc: handlers({ links, rpc: { getDraft: () => draft, getConversation: () => ({ threadId: "agent-1", legacy: [], defaults: null, machine: null }) } }) });
+  const detachMainThread = vi.fn(async () => ({ ok: true }));
+  const tab = renderSlot({ component: ReviewTab }, { threadId: "lead", environment: { id: "env-both" } }, { rpc: handlers({ links, rpc: { detachMainThread, getDraft: () => draft, getConversation: () => ({ threadId: "agent-1", legacy: [], defaults: null, machine: null }) } }) });
   fireEvent.click(await tab.findByRole("button", { name: "Go to review" }));
   expect(tab.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "br-led" } }]);
+  // Its header has Detach, which asks first.
+  fireEvent.click(tab.getByRole("button", { name: "Detach from review" }));
+  fireEvent.click(within(await tab.findByRole("dialog", { name: "Detach the main thread?" })).getByRole("button", { name: "Detach" }));
+  await waitFor(() => expect(detachMainThread).toHaveBeenCalledWith({ targetKey: "br-led" }));
+});
+
+test("a thread that's a review's main thread says so in its Info tab and on its row, once per review; one that was before doesn't, nor does its Review tab offer Detach", async () => {
+  const links: Link[] = [
+    { targetKey: "pr-1", id: "api#12", createdAt: 1, main: "lead", threads: ["lead", "old"], folder: null },
+    { targetKey: "pr-2", id: "web#3", createdAt: 2, main: "lead", threads: ["lead"], folder: null },
+  ] as Link[];
+  const { MainThreadOfRow, MainThreadMark } = await import("./ThreadSurfaces");
+  const row = renderSlot({ component: MainThreadOfRow }, { threadId: "lead", projectId: "p1", environment: null } as never, { rpc: handlers({ links }) });
+  const detail = await row.findByTestId("bb-detail-row");
+  // A label short enough for BB's label column; the ids say which reviews.
+  expect(detail.textContent).toBe("Main threadweb#3api#12");
+  fireEvent.click(within(detail).getByRole("button", { name: "api#12" }));
+  expect(row.navigateCalls).toEqual([{ method: "toPluginPanel", path: "review", options: { subPath: "pr-1" } }]);
+  cleanup();
+  const former = renderSlot({ component: MainThreadOfRow }, { threadId: "old", projectId: "p1", environment: null } as never, { rpc: handlers({ links }) });
+  await waitFor(() => expect(former.rpcCalls.some((call) => call.method === "threadLinks")).toBe(true));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  expect(former.queryByTestId("bb-detail-row")).toBeNull();
+  cleanup();
+  const index = { reviewChangesLine: true, reviews: links, agents: [] };
+  const mark = renderSlot({ component: MainThreadMark }, { thread: { id: "lead" }, data: index } as never, {});
+  expect(mark.getByLabelText("Main thread of web#3, api#12").textContent).toBe("Main thread · 2");
+  cleanup();
+  expect(renderSlot({ component: MainThreadMark }, { thread: { id: "old" }, data: index } as never, {}).container.textContent).toBe("");
+  cleanup();
+  const tab = renderSlot({ component: ReviewTab }, { threadId: "old", environment: null }, { rpc: handlers({ links, rpc: { getDraft: () => draft, getConversation: () => ({ threadId: null, legacy: [], defaults: null, machine: null }) } }) });
+  await tab.findByRole("button", { name: "Go to review" });
+  expect(tab.queryByRole("button", { name: "Detach from review" })).toBeNull();
 });
 
 test("the Review tab shows only beside a thread linked to a review: its main thread, a fixer it sent to, a thread in its folder", async () => {

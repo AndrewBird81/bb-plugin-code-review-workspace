@@ -89,7 +89,7 @@ test("the dock names where you are and what's waiting: the chapter and its viewe
 test("Finish has its own button, filled with the count, outlined while its sheet shows; Comments opens Comments", async () => {
   const { slot, dock } = await renderPhone();
   const names = dock.getAllByRole("button").map(b => b.getAttribute("aria-label"));
-  expect(names).toEqual(["pr-42, Chapters: Chapter 1 of 2, Parsing, 0 of 1 files viewed", "Comments", "Agent", "Finish review: Comment, 2 comments", "Review actions"]);
+  expect(names).toEqual(["pr-42, Chapters: Chapter 1 of 2, Parsing, 0 of 1 files viewed", "Comments", "Agent", "Main thread", "Finish review: Comment, 2 comments", "Review actions"]);
   const finish = dock.getByRole("button", { name: /^Finish review:/ });
   expect(finish.textContent).toBe("Finish· 2");
   expect(finish.className.split(" ")).toContain("bg-primary");

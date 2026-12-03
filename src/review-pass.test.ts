@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { folderHost, type Folder } from "./env-diff.test-support";
 import { toolFailed } from "./fake-host.test-support";
 import { register } from "./review-pass";
+import { register as registerReports } from "./reports";
 import { updateFeature } from "./feature-review";
 import { testStore } from "./test-store.test-support";
 
@@ -65,7 +66,9 @@ async function setup() {
   const finish = (passId: string, threadId: string, findings: unknown[] = [], outcome = "complete") => harness.behavior.callAgentTool(
     "finish_review_pass", { passId, summary: "Reviewed the changes.", findings, outcome }, { threadId },
   );
-  return { cli, update, read, merging, finish, folder, store, send, spawn, stop, statuses, passes };
+  const reports = registerReports({ bb, store, changed, fromOwnAgent, sync: { evaluate: vi.fn(async () => {}) } } as never);
+  const report = (...args: string[]) => reports.commands.report(args, { threadId: "coder" }, undefined);
+  return { cli, update, read, merging, finish, folder, store, send, spawn, stop, statuses, passes, report };
 }
 
 test("a pass merges in a fresh hidden thread, records findings with ids, and tells only its subscribers", async () => {
@@ -82,7 +85,7 @@ test("a pass merges in a fresh hidden thread, records findings with ids, and tel
   expect(toolFailed(await s.finish(first.passId, thread, [finding]))).toBe(false);
   await s.passes.settled();
   expect(await s.read(first.passId)).toEqual({ review: key, passId: first.passId, head: first.head, diffHash: first.diffHash, state: "complete", summary: "Reviewed the changes.",
-    findings: [{ id: `${first.passId}:1`, ...finding }] });
+    findings: [{ id: `${first.passId}:1`, ...finding }], declined: [], reviewerOpen: 0 });
   expect(toolFailed(await s.finish(first.passId, thread))).toBe(true);
   // One receipt, to the subscriber, without the finding.
   expect(s.send.mock.calls.map(([request]) => request.threadId)).toEqual([owner]);
@@ -172,4 +175,58 @@ test("usage and refusals", async () => {
   expect((await s.cli("update", [key], "assistant")).exitCode).toBe(2);
   expect((await s.cli("result", [key])).stderr).toContain("no pass yet");
   expect((await s.cli("update", ["nope"])).stderr).toContain("No review nope");
+});
+
+test("a pass's finding is reportable: declined with a note it's settled, seeded to the next pass, and listed under declined; the reviewer's own comment needs the reviewer", async () => {
+  const s = await setup();
+  const first = await s.update();
+  await s.store.upsertDraftComment(key, { file: "src/app.ts", line: 1, side: "RIGHT", body: "Rename this.", severity: "nit" });
+  await s.finish(first.passId, await s.merging(), [finding, { ...finding, body: "Add a test." }]);
+  await s.passes.settled();
+  const before = await s.read();
+  expect(before.findings.map((f: any) => [f.id, f.source, f.needsReviewer])).toEqual([[`${first.passId}:1`, "agent", undefined], [`${first.passId}:2`, "agent", undefined], [`${first.passId}:3`, "draft", true]]);
+  expect(before.reviewerOpen).toBe(1);
+
+  // Declined with no note isn't settled; with one it is. Done waits for the next pass's check.
+  expect((await s.report(`${first.passId}:1`, "declined")).stdout).toContain("Without --note it isn't settled");
+  expect((await s.read()).findings).toHaveLength(3);
+  expect(await s.report(`${first.passId}:1`, "declined", "--note", "Out of scope: the old value was never read.")).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("It's settled") });
+  expect((await s.report(`${first.passId}:2`, "done", "--commit", "abc1234")).exitCode).toBe(0);
+  expect((await s.report(`${first.passId}:3`, "declined", "--note", "Disagree.")).stdout).toContain("reviewer's own comment");
+  expect(await s.report(`${first.passId}:9`, "done")).toMatchObject({ exitCode: 1, stderr: expect.stringContaining(`bb review result <review> ${first.passId} --json`) });
+  const after = await s.read();
+  expect(after.findings.map((f: any) => f.id)).toEqual([`${first.passId}:2`, `${first.passId}:3`]);
+  expect(after.declined).toEqual([{ id: `${first.passId}:1`, file: "src/app.ts", line: 1, body: finding.body, note: "Out of scope: the old value was never read." }]);
+  expect(after.reviewerOpen).toBe(1);
+
+  // The next pass's merge thread reads the reports, and is told a declined finding with a note is settled.
+  const second = await s.update();
+  await s.merging();
+  const prompt: string = s.spawn.mock.calls[1]![0].prompt;
+  expect(prompt).toContain("declined with a note is settled");
+  expect(prompt).toContain("Out of scope: the old value was never read.");
+  expect(prompt).toContain(`"id":"${first.passId}:2"`);
+  // Each report carries the code its finding was on, and the instruction says to compare its lines with it.
+  expect((await s.store.getReview(key))!.passReports![`${first.passId}:1`]).toMatchObject({ head: first.head, diffHash: first.diffHash });
+  expect(prompt).toContain(`"head":"${first.head}","diffHash":"${first.diffHash}"`);
+  expect(prompt).toContain("unless the code at its file and lines changed since that report's head");
+  // Clean: complete, with nothing but the reviewer's comment, and the settled finding listed.
+  await s.store.trackComments(key, [{ at: { file: "src/app.ts", line: 1, side: "RIGHT" }, state: "resolved" }]);
+  await s.finish(second.passId, "pass-2", []);
+  await s.passes.settled();
+  expect(await s.read()).toMatchObject({ state: "complete", findings: [], reviewerOpen: 0, declined: [{ id: `${first.passId}:1` }] });
+});
+
+test("the next merge thread gets only the latest passes' reports", async () => {
+  const s = await setup();
+  const old = { id: "old-pass", head: "h0", diffHash: "d0", state: "complete" as const, stage: "done" as const, startedAt: 1, subscribers: [], findings: [] };
+  const passes = ["p1", "p2", "p3"].map((id) => ({ ...old, id }));
+  const report = (id: string) => ({ outcome: "declined" as const, note: `Note on ${id}.`, threadId: null, at: 1, body: "x", source: "agent" as const, head: "h0", diffHash: "d0" });
+  await s.store.setLifecycle(key, { reviewPasses: [old, ...passes], passReports: Object.fromEntries(["old-pass:1", "p1:1", "p3:1"].map((id) => [id, report(id)])) });
+  await s.update();
+  await s.merging();
+  const prompt: string = s.spawn.mock.calls[0]![0].prompt;
+  expect(prompt).toContain("Note on p1:1.");
+  expect(prompt).toContain("Note on p3:1.");
+  expect(prompt).not.toContain("Note on old-pass:1.");
 });

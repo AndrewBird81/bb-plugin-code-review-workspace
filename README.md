@@ -144,7 +144,7 @@ Ask the review agent, in **Ask agent**, and it does the work: replies, PR commen
 
 ### Hand fixes back to the agent that wrote the code
 
-Review a thread's work while it's still in its folder, on any machine: **Review changes**, above the thread's message box in BB, or `bb review` from the thread or any of its subagents. There's one review per folder and branch, uncommitted and new files included; when the code changes, it says so, with **Update**. Threads linked to a review get a **Review** tab beside their chat, with its comments and its agent.
+Review a thread's work while it's still in its folder, on any machine: **Review changes**, above the thread's message box in BB, or `bb review` from the thread or any of its subagents. There's one review per folder and branch (a detached HEAD or jj checkout too, by the branch at HEAD), uncommitted and new files included, and `bb review` prints what its diff is against; when the code changes, it says so, with **Update**. Threads linked to a review get a **Review** tab beside their chat, with its comments and its agent.
 
 ```sh
 bb review                            # this thread's folder, on any machine: one review per folder and branch
@@ -153,7 +153,7 @@ bb review my-feature --base main     # what the branch changed since it left mai
 bb review https://github.com/acme/web/pull/42
 ```
 
-- Your comments go to the review's main thread, the thread that writes the code: **Send** in Finish review takes the ones you pick, and **Send to fix** on a comment sends it alone. **Main thread ↗** goes to that thread, and back with its **Review · 2 open ↗**; **Show beside review** shows its chat in BB's side panel instead. **Fix in a new thread** starts a new one instead. Nothing goes to GitHub.
+- Your comments go to the review's main thread, the thread that writes the code: **Send** in Finish review takes the ones you pick, and **Send to fix** on a comment sends it alone. **Main thread ↗** goes to that thread, and back with its **Review · 2 open ↗**; **Show beside review** shows its chat in BB's side panel instead; with no main thread yet, that tab is where you pick one, by search, or start one with a brief and an agent. **Fix in a new thread** starts a new one, which becomes the main thread. Agents show, set, start or detach it with `bb review thread`; opening a PR's review from a thread doesn't link it. Nothing goes to GitHub.
 - Each comment gets an id the thread reports on. It's told not to push until you say, unless you turn on **Let it push when done**.
 - Once it has reported them all, or says it's finished, the review comes back **Ready to re-review**, with the review agent's check of each fix. Each card says where its fix stands: **Done for me** and **Won't fix** settle it in BB alone; **Reopen** sends it with the next Send.
 - On your own change, Submit posts only open comments: ones sent to fix or marked **Done for me** or **Won't fix** stay in BB.

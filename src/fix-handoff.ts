@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { ReviewMeta } from "./store";
+import type { MainThread, ReviewMeta } from "./store";
 import { callGit, folderHas } from "./env-diff";
 import { machineStatus } from "./machines";
 import { isLocal, linesOf, postedBody, sameLocation, type CommentLocation, type DraftComment } from "./draft";
@@ -165,11 +165,49 @@ export function fixMessage(review: Placed, comments: readonly FixComment[], patc
   return [where(review), ...comments.map((comment) => commentText(comment, patch, stale, preExisting)), GUARD].join("\n\n");
 }
 
-/** What a thread the plugin starts to fix comments runs on: the review agent's execution, or else the project's defaults. */
-export async function fixerExecution(bb: BbPluginApi, store: AsyncStore, projectId: string) {
-  const agent = (await store.getPreferences()).preferences.assistantAgent;
-  if (!agent && !(await bb.sdk.projects.defaultExecutionOptions({ projectId }).catch(() => null))) throw new Error("bb has no default agent for the review's project. Choose an agent for the Review agent in Review settings.");
-  return spawnExecution(agent);
+/** What a call that starts a code-writing thread may choose for it, past the Implementation agent: its machine, provider, model and effort. */
+export interface ExecutionChoice { hostId?: string; providerId?: string; model?: string; reasoningLevel?: string }
+
+type Spawn = Parameters<BbPluginApi["sdk"]["threads"]["spawn"]>[0];
+
+/**
+ * What a thread the plugin starts to write code runs on: the call's choice, over Settings' Implementation agent, over
+ * the project's defaults, never the review agent's. `execution`, what it ran on when anything was chosen, for the
+ * review's record; `hostId`, the machine chosen, if any.
+ */
+export async function implementationExecution(bb: BbPluginApi, store: AsyncStore, projectId: string, choice: ExecutionChoice = {}): Promise<{ spawn: ReturnType<typeof spawnExecution>; execution?: MainThread["execution"]; hostId?: string }> {
+  const agent = (await store.getPreferences()).preferences.implementationAgent;
+  const hostId = choice.hostId ?? agent?.hostId;
+  const asked = !!(choice.providerId || choice.model || choice.reasoningLevel);
+  const record = (e: { providerId: string; model: string; reasoningLevel: string }) => ({ ...hostId ? { hostId } : {}, providerId: e.providerId, model: e.model, reasoningLevel: e.reasoningLevel });
+  const other = !!choice.providerId && choice.providerId !== (agent?.providerId ?? undefined);
+  // A provider of its own needs its model and effort: another provider's mean nothing to it.
+  if (choice.providerId && other && (!choice.model || !choice.reasoningLevel)) {
+    const defaults = agent ? null : await bb.sdk.projects.defaultExecutionOptions({ projectId }).catch(() => null);
+    if (!defaults || defaults.providerId !== choice.providerId) throw new Error(`Pass --model and --effort with --provider ${choice.providerId}: the default agent's model and effort are another provider's.`);
+  }
+  const defaults = agent ?? await bb.sdk.projects.defaultExecutionOptions({ projectId }).catch(() => null);
+  if (!defaults && !(choice.providerId && choice.model && choice.reasoningLevel)) {
+    throw new Error("bb has no default agent for the review's project. Choose an agent for the Implementation agent in Review settings, or pass --provider, --model and --effort.");
+  }
+  if (!asked) return { spawn: spawnExecution(agent), ...agent ? { execution: record(agent) } : {}, ...hostId ? { hostId } : {} };
+  const same = !choice.providerId || choice.providerId === defaults?.providerId;
+  const chosen = {
+    providerId: choice.providerId ?? defaults!.providerId, model: choice.model ?? (same ? defaults!.model : ""), reasoningLevel: choice.reasoningLevel ?? (same ? defaults!.reasoningLevel : ""),
+    ...same && defaults?.permissionMode ? { permissionMode: defaults.permissionMode } : {},
+  };
+  return { spawn: spawnExecution(chosen), execution: record(chosen), ...hostId ? { hostId } : {} };
+}
+
+/**
+ * `environment` on machine `hostId`: a new worktree's on that machine; the project's default place, a new worktree of
+ * its default branch there. A folder that's there already stays where it is.
+ */
+export function onMachine(environment: Spawn["environment"], hostId: string | undefined): Spawn["environment"] {
+  if (!hostId || !environment) return environment;
+  if (environment.type === "host") return { ...environment, hostId };
+  if (environment.type === "project-default") return { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } };
+  return environment;
 }
 
 /** A fix thread's title, as you named the review, its id first, so its notifications say which review: "Fixes for api#4512 · Fix login race", on one line and cut to 80 characters. */
@@ -185,43 +223,3 @@ export const theirPr = (review: ReviewMeta) => `This is ${review.author ? `@${re
 export const onlyLocal = (kept: number, not: "sent" | "started", sendOn = true) => `Not ${not}: ${kept === 1
   ? `it isn’t on GitHub yet. ${sendOn ? "Change Main thread to a thread in its folder to send it." : "It stays in the draft: turn on Send comments to the main thread in Settings to send it to a thread in its folder."}`
   : `they aren’t on GitHub yet. ${sendOn ? "Change Main thread to a thread in their folder to send them." : "They stay in the draft: turn on Send comments to the main thread in Settings to send them to a thread in their folder."}`}`;
-
-/**
- * Start a visible thread in the review's project that fixes the draft comments at `picked`, on the
- * review agent's execution or else the project's. On someone else's PR it warns first, and `force` starts it. A comment
- * not on GitHub yet stays out, as the thread checks out the PR's head, which hasn't its line (`keptLocal`). The draft
- * stays as it is.
- */
-export async function startFixThread(bb: BbPluginApi, store: AsyncStore, targetKey: string, picked: readonly CommentLocation[], force = false): Promise<{ ok: true; threadId: string; title: string; keptLocal?: number } | { ok: false; warning: string; offers: ["anyway"] }> {
-  const review = await store.getReview(targetKey);
-  if (!review) throw new Error("This review no longer exists.");
-  if (!force && !(await isOwnChange(review))) return { ok: false, warning: `${theirPr(review)} Start a thread to fix it anyway?`, offers: ["anyway"] };
-  if (!review.projectId) throw new Error("This review has no associated project; re-run `bb review` inside a project.");
-  // What the message says, read in one turn.
-  const { chosen, patch, stale, preExistingFindings, sendOn, guideTitle } = await store.exclusive(async (tx) => {
-    const { preferences } = await tx.getPreferences();
-    return {
-      chosen: (await tx.getDraft(targetKey)).comments.filter((comment) => picked.some((at) => sameLocation(at, comment))),
-      patch: await tx.patch(targetKey), stale: await tx.staleDraftComments(targetKey),
-      preExistingFindings: preferences.knobs.preExistingFindings, sendOn: preferences.knobs.sendToThread, guideTitle: (await tx.getGuide(targetKey))?.title,
-    };
-  });
-  const comments = chosen.filter((comment) => !isLocal(comment));
-  const keptLocal = chosen.length - comments.length;
-  if (!comments.length) throw new Error(keptLocal ? onlyLocal(keptLocal, "started", sendOn) : "Those comments are no longer in the draft.");
-  const execution = await fixerExecution(bb, store, review.projectId);
-  const shown = await placed(bb, store, review);
-  // Its message names the PR by its title.
-  const title = fixerTitle(shown, guideTitle);
-  try {
-    const thread = await bb.sdk.threads.spawn({
-      projectId: review.projectId, environment: { type: "project-default" },
-      prompt: fixMessage(shown, comments, patch, stale, preExistingFindings),
-      title,
-      ...execution,
-    });
-    return { ok: true, threadId: thread.id, title, ...keptLocal ? { keptLocal } : {} };
-  } catch (error) {
-    throw new Error(`Couldn’t start the thread: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}

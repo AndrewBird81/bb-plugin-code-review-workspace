@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import { experimental_usePluginId, useBbNavigate, useRpc, type PluginCommandContext } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../src/rpc-contract";
+import { askChangeThread } from "./main-thread";
 import { parsePrLink } from "./pr-link";
 import { needsOrder, reviewState, type ReviewItem } from "./review-state";
 import { threadEnvironment, threadLinksNow, threadReview } from "./thread-links";
@@ -12,8 +13,11 @@ import { lastReviewInUse, panelPage, workspaceFor } from "./workspace-store";
 /** What a palette command asks for; `text` is the clipboard's, null when it couldn't be read. */
 export type PaletteCommand = { kind: "next" } | { kind: "clipboard"; text: string | null } | { kind: "all" } | { kind: "switch"; to: SwitchTarget };
 
-/** Where Switch between review and main thread goes: a thread's review, or a review's main thread. */
-export type SwitchTarget = { kind: "review"; targetKey: string } | { kind: "thread"; threadId: string };
+/**
+ * Where Switch between review and main thread goes: a thread's review, a review's main thread, or with Send to thread
+ * on and no main thread, the review's Main thread tab, which is the picker then.
+ */
+export type SwitchTarget = { kind: "review"; targetKey: string } | { kind: "thread"; threadId: string } | { kind: "choose"; targetKey: string };
 
 // The id the plugin is installed under, as the overlay says: code-review-workspace, unless installed under another.
 let installedAs = "code-review-workspace";
@@ -30,7 +34,7 @@ export function reviewInView(href: string = typeof location === "undefined" ? ""
 
 /**
  * The other side of the work from where you are: on a thread's page, its review (as its Review tab finds it); on a
- * review's page, its main thread. Null where there's no counterpart, or it isn't known yet.
+ * review's page, its main thread, or with none, the picker. Null where there's no counterpart, or it isn't known yet.
  */
 export function switchTarget({ threadId }: Pick<PluginCommandContext, "threadId">, href = location.href): SwitchTarget | null {
   if (threadId) {
@@ -41,8 +45,9 @@ export function switchTarget({ threadId }: Pick<PluginCommandContext, "threadId"
   // The review you're working in, of the panes; else the one the address shows.
   const inUse = lastReviewInUse();
   const targetKey = inUse && workspaceFor(inUse) ? inUse : reviewInView(href);
-  const main = targetKey ? workspaceFor(targetKey)?.mainThread : null;
-  return main ? { kind: "thread", threadId: main.threadId } : null;
+  const api = targetKey ? workspaceFor(targetKey) : null;
+  if (!targetKey || !api) return null;
+  return api.mainThread ? { kind: "thread", threadId: api.mainThread.threadId } : api.sendToThread ? { kind: "choose", targetKey } : null;
 }
 
 let handler: ((command: PaletteCommand) => void) | null = null;
@@ -86,7 +91,8 @@ export function usePaletteCommands() {
       if (command.kind === "all") { open(); return; }
       if (command.kind === "switch") {
         if (command.to.kind === "review") open(command.to.targetKey);
-        else navigate.toThread(command.to.threadId);
+        else if (command.to.kind === "thread") navigate.toThread(command.to.threadId);
+        else { askChangeThread(command.to.targetKey); workspaceFor(command.to.targetKey)?.panel.open("main"); }
         return;
       }
       if (command.kind === "next") {

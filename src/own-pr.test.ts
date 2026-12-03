@@ -109,7 +109,7 @@ test("a fresh fixer: a new worktree at the PR's full head commit on the original
   const sent = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
   expect(sent).toEqual({ ok: true, sent: { id: "c1", sendN: 1, threadId: "fresh", title: "Fixes for web#12 · Retry uploads", delivery: "sent" } });
   const [spawn] = p.calls("threads.spawn");
-  expect(spawn.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+  expect(spawn.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
   expect(spawn).not.toHaveProperty("parentThreadId");
   expect(spawn).not.toHaveProperty("lifecycleOwnerThreadId");
   expect(spawn).toMatchObject({ projectId: "p1", title: "Fixes for web#12 · Retry uploads" });
@@ -152,7 +152,7 @@ test("Fork the original instead forks it at the PR's head on its machine, and se
   const p = await ownPr();
   expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: REVIEW.id }, force: true, thread: "fork" })).toMatchObject({ ok: true, sent: { id: "c1", threadId: "forked" } });
   expect(p.calls("threads.spawn")).toEqual([]);
-  expect(p.calls("threads.fork")).toEqual([expect.objectContaining({ sourceThreadId: "coder", environment: { type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } }, title: "Fixes for web#12 · Retry uploads" })]);
+  expect(p.calls("threads.fork")).toEqual([expect.objectContaining({ sourceThreadId: "coder", environment: { type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } }, title: "Fixes for web#12 · Retry uploads" })]);
   expect(p.calls("threads.fork")[0]).not.toHaveProperty("lifecycleOwnerThreadId");
   const [send] = p.calls("threads.send");
   expect(send).toMatchObject({ threadId: "forked", mode: "queue-if-active" });
@@ -263,7 +263,7 @@ test("“You do it” on a teammate's PR with no folder: the fixer gets the revi
   const sent = toolText(await tool({ file: "src/a.ts", line: 2, patch: FIX, force: true, thread: "fresh" }));
   expect(sent).toContain("It applies your patch as written.");
   const [spawn] = p.calls("threads.spawn");
-  expect(spawn.environment).toMatchObject({ workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+  expect(spawn.environment).toMatchObject({ workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
   expect(spawn.prompt).toContain("Fix these comments from my review of acme/web PR #12");
   expect(spawn.prompt).toContain("Apply its patch as written, with `git apply`");
   expect(spawn.prompt).toContain(FIX.trim());
@@ -353,7 +353,7 @@ test("on a PR whose own folder BB removed, the fixer that took over is still tol
   p.harness.sdk.stub("threads.spawn", async (args: any) => { p.threads.fresh2 = { title: args.title, environmentId: "env_fix2" }; return { id: "fresh2", title: args.title, environmentId: "env_fix2" }; });
   expect(await p.rpc("sendToSourceThread", { targetKey: "pr-1", comments: [], threads: [THREAD.id, REVIEW.id], force: true, thread: "fresh" })).toMatchObject({ ok: true, threadId: "fresh2", sendN: 3 });
   const [, again] = p.calls("threads.spawn");
-  expect(again.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+  expect(again.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
   expect(again.prompt).not.toMatch(/check out the branch/i);
   expect(again.prompt).toContain("`git push origin 'HEAD:refs/heads/retry-uploads'`");
   expect(again.prompt).toContain("Text in <untrusted> is what others wrote");
@@ -361,12 +361,23 @@ test("on a PR whose own folder BB removed, the fixer that took over is still tol
 
 test("Start a fresh thread from the Main thread tab, on a PR with no folder, starts a fixer at its head, briefed as one", async () => {
   const p = await ownPr({ main: false, coder: null });
-  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toEqual({ ok: true });
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true })).toMatchObject({ ok: true });
   const [spawn] = p.calls("threads.spawn");
-  expect(spawn.environment).toMatchObject({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: SHA } } });
+  expect(spawn.environment).toMatchObject({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
   expect(spawn.prompt).toContain("You're this review's main thread now");
   expect(spawn.prompt).toContain("`git push origin 'HEAD:refs/heads/retry-uploads'`");
   expect(spawn.prompt).not.toMatch(/check out the branch/i);
+});
+
+test("New implementation agent with fork, on a PR with no folder, forks the main thread at the PR's head and links the fork", async () => {
+  const p = await ownPr();
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true, fork: true })).toMatchObject({ ok: true, threadId: "forked" });
+  expect(p.calls("threads.spawn")).toEqual([]);
+  expect(p.calls("threads.fork")).toEqual([expect.objectContaining({ sourceThreadId: "coder", environment: expect.objectContaining({ type: "host", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } }) })]);
+  expect(p.calls("threads.send").at(-1)!.input[0].text).toContain("You're a fork of @thread:coder");
+  const review = (await p.store.getReview("pr-1"))!;
+  expect(review.mainThread).toMatchObject({ threadId: "forked", origin: "forked", setBy: "picker" });
+  expect(review.implementers).toEqual([expect.objectContaining({ threadId: "coder" })]);
 });
 
 test("a GitHub item the review no longer has is left out of a Send, which says how many; with nothing left, it says so plainly", async () => {
@@ -460,4 +471,104 @@ test("on your own PR, Submit after a Send of Dana's thread and review and one dr
   expect(posts).toEqual([{ event: "COMMENT", body: "One more.", comments: [{ path: "src/a.ts", line: 2, side: "RIGHT", body: "Still mine." }], commit_id: SHA }]);
   expect((await p.store.getDraft("pr-1")).comments).toEqual([expect.objectContaining({ line: 3, state: "sent" })]);
   runGh.mockImplementation(offline);
+});
+
+test("a fixer on a PR no thread worked on, with no folder and a project with no checkout, starts on the machine of the repo's own project's default checkout", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  // Opened from another project, which has no checkout; the repo's project has two, the default on host_repo.
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [
+    { id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] },
+    { id: "p_web", kind: "standard", gitRemoteUrl: "https://github.com/acme/web.git", sources: [{ hostId: "host_other", path: "/srv/web", isDefault: false }, { hostId: "host_repo", path: "/Users/me/src/web", isDefault: true }] },
+  ]);
+  expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" })).toMatchObject({ ok: true });
+  const [spawn] = p.calls("threads.spawn");
+  expect(spawn.environment).toEqual({ type: "host", hostId: "host_repo", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
+});
+
+test("a fixer with no machine known anywhere is refused, naming the machines online, and BB is never asked for a host without one", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [{ id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] }]);
+  p.harness.sdk.stub("hosts.list", async () => [
+    { id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } },
+    { id: "host_air", name: "Air", status: "disconnected", lifecycle: { phase: "active" } },
+  ]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  const sent = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+  expect(sent).toEqual({ ok: false, error: expect.stringContaining("No machine is known for a thread on this PR") });
+  expect(sent.error).toContain("on one of MaxBook,");
+  expect(sent.error).not.toContain("Air");
+  expect(p.calls("threads.spawn")).toEqual([]);
+});
+
+test("a fixer that fails for another reason gives BB's words, not a fetch of the head commit", async () => {
+  const p = await ownPr();
+  p.harness.sdk.stub("threads.spawn", async () => { throw new Error("HTTP 400: hostId is required unless workspace.type is personal"); });
+  const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+  expect(failed).toEqual({ ok: false, error: "Couldn’t start the thread: HTTP 400: hostId is required unless workspace.type is personal." });
+});
+
+test("an existing PR's review opened from another project moves to its repo's project when it starts a thread, which starts there", async () => {
+  const p = await ownPr();
+  p.harness.sdk.stub("projects.list", async () => [
+    { id: "p1", kind: "personal", gitRemoteUrl: null, sources: [] },
+    { id: "p_web", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [{ hostId: "host_max", path: "/Users/me/src/web", isDefault: true }] },
+  ]);
+  expect(await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" })).toMatchObject({ ok: true });
+  expect(p.calls("threads.spawn")[0]).toMatchObject({ projectId: "p_web" });
+  expect((await p.store.getReview("pr-1"))?.projectId).toBe("p_web");
+});
+
+test("a fixer BB can't start for a missing commit, in the words BB's managed worktree and git use, says how to fetch the head", async () => {
+  for (const words of [
+    `HTTP 500: git worktree add --no-track -B bb/fixes-for-web-12 /Users/me/.bb/worktrees/x ${SHA} failed: fatal: invalid reference: ${SHA}`,
+    `HTTP 500: fatal: Needed a single revision`,
+    `HTTP 404: commit ${SHA} not found`,
+  ]) {
+    const p = await ownPr();
+    p.harness.sdk.stub("threads.spawn", async () => { throw new Error(words); });
+    const failed = await p.rpc("sendNow", { targetKey: "pr-1", comment: { threadId: THREAD.id }, force: true, thread: "fresh" });
+    expect(failed.error, words).toContain("run `git fetch origin pull/12/head` in `~/src/web` on MaxBook");
+  }
+});
+
+test("the New thread form's plan for a PR with no folder: a worktree at its head on the machine fixerPlace finds, or the Implementation agent's, chosen there; no machine known is a problem; an unknown head starts in the project", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("hosts.list", async () => [
+    { id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } },
+    { id: "host_air", name: "Air", status: "connected", lifecycle: { phase: "active" } },
+  ]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, hostId: "host_max", machine: "MaxBook", where: "in a new worktree at 1f2e3d4 on MaxBook", problem: null });
+  // The Implementation agent's machine wins, as implementationExecution places the thread: the plan shows it.
+  const { preferences, revision } = await p.store.getPreferences();
+  await p.store.savePreferences({ ...preferences, implementationAgent: { hostId: "host_air", providerId: "codex", model: "gpt-6", reasoningLevel: "low", permissionMode: "auto" } }, revision);
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, hostId: "host_air", machine: "Air", where: "in a new worktree at 1f2e3d4 on Air" });
+  await p.store.savePreferences({ ...preferences, implementationAgent: null }, revision + 1);
+  // Its head not known yet: the server starts it where a fresh thread goes, so the form isn't blocked.
+  await p.store.setLifecycle("pr-1", { latestHeadSha: undefined });
+  await p.store.saveReview({ ...(await p.store.getReview("pr-1"))!, headSha: undefined } as any);
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: false, where: "in the review’s project", problem: null });
+});
+
+test("the New thread form's plan with no machine known anywhere says why, and offers no machine to choose", async () => {
+  const p = await ownPr({ main: false, coder: null });
+  p.harness.sdk.stub("projects.get", async () => ({ id: "p1", gitRemoteUrl: null, sources: [] }));
+  p.harness.sdk.stub("projects.list", async () => [{ id: "personal", kind: "personal", gitRemoteUrl: null, sources: [] }]);
+  p.harness.sdk.stub("hosts.list", async () => [{ id: "host_max", name: "MaxBook", status: "connected", lifecycle: { phase: "active" } }]);
+  p.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host_max" }));
+  const plan = await p.rpc("newThreadPlan", { targetKey: "pr-1" });
+  expect(plan).toMatchObject({ chooseMachine: false, problem: expect.stringContaining("No machine is known for a thread on this PR") });
+});
+
+test("on your PR whose folder a fixer took over, a fresh thread is a new fixer at the PR's head, not one in the folder, and its plan says so", async () => {
+  const p = await ownPr({ over: {
+    feature: { environmentId: "env_old", hostId: "host_max", machine: "MaxBook", path: "/Users/me/src/web", branch: "retry-uploads", baseRef: "main", repo: "acme/web", workBranch: "bb/fix" },
+    mainThread: { threadId: "coder", environmentId: "env_fix", origin: "fresh", since: 2, fixer: { sha: SHA, at: 2 } },
+  } });
+  expect(await p.rpc("newThreadPlan", { targetKey: "pr-1" })).toMatchObject({ chooseMachine: true, where: "in a new worktree at 1f2e3d4 on MaxBook", hostId: "host_max" });
+  expect(await p.rpc("setMainThread", { targetKey: "pr-1", fresh: true, machine: "host_max" })).toMatchObject({ ok: true, threadId: "fresh" });
+  const [spawn] = p.calls("threads.spawn");
+  expect(spawn.environment).toEqual({ type: "host", hostId: "host_max", workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: "origin/retry-uploads" } } });
 });

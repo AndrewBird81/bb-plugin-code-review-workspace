@@ -5,10 +5,13 @@ import { testStore } from "./test-store.test-support";
 const runGh = vi.hoisted(() => vi.fn());
 vi.mock("./gh", async (orig) => ({ ...(await orig<any>()), runGh }));
 
-import { fixMessage, startFixThread as start } from "./fix-handoff";
-import { send } from "./loop";
+import { fixMessage } from "./fix-handoff";
+import { send, startFixThread as startWith } from "./loop";
 import { defaultPreferences } from "./preferences";
 import type { AsyncStore } from "./store-queue";
+
+/** Fix in a new thread, as the RPC runs it. */
+const start = (bb: any, store: AsyncStore, targetKey: string, picked: Parameters<typeof startWith>[2], force?: boolean) => startWith({ bb, store, changed: () => {} }, targetKey, picked, force);
 
 /** Start a fix thread that the test expects to start, as a page does past any warning. */
 async function startFixThread(...args: Parameters<typeof start>) {
@@ -57,17 +60,23 @@ test("starts a visible thread in the review's project that names the PR, its bra
   expect(text).toMatch(/^Review web#12 "Retry uploads", from Code Review Workspace:\n/);
   expect(text).toContain('acme/web PR #12, "Retry uploads"');
   expect(text).toContain("Check out the branch `retry-uploads`, or stay on it if it's already checked out. I reviewed commit `abc1234`.");
-  expect(text).toContain("`src/a.ts:2` (old line)\n```diff\n-const b = 2;\n```\nWhy change b?");
+  // Each comment has an id it reports on: it went as a Send.
+  expect(text).toContain("c1 · `src/a.ts:2` (old line)\n```diff\n-const b = 2;\n```\nWhy change b?");
   // A fence longer than any backtick run in the code keeps the block whole.
-  expect(text).toContain("`src/a.ts:3`\n````diff\n+const c = ```;\n````\nName this better.");
-  expect(text).toMatch(/Don't push, open or update a PR, or change anything on GitHub unless I ask in this thread\.$/);
-  expect(await store.getDraft("pr-1")).toEqual(before);
+  expect(text).toContain("c2 · `src/a.ts:3`\n````diff\n+const c = ```;\n````\nName this better.");
+  expect(text).toContain("Don't push, open or update a PR, or change anything on GitHub unless I ask in this thread.");
+  expect(text).toMatch(/Report each with `bb review report <id> done\|declined/);
+  // The comments went as Send 1, with ids it reports on, and the thread is the review's main thread now.
+  expect((await store.getDraft("pr-1")).comments.map(({ id, state, sendN, body }) => ({ id, state, sendN, body }))).toEqual(before.comments.map((comment, i) => ({ id: `c${i + 1}`, state: "sent", sendN: 1, body: comment.body })));
+  const review = (await store.getReview("pr-1"))!;
+  expect(review.mainThread).toMatchObject({ threadId: "fixer", origin: "fresh", setBy: "picker" });
+  expect(review.sends).toEqual([expect.objectContaining({ n: 1, threadId: "fixer", ids: ["c1", "c2"] })]);
 });
 
-test("sends only the comments you chose, with the review agent's execution", async () => {
+test("sends only the comments you chose, on the Implementation agent, never the review agent's", async () => {
   const { bb, store, spawns } = host();
   await ownPr(store);
-  await store.savePreferences({ ...(await store.getPreferences()).preferences, assistantAgent: { hostId: "h1", providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } }, (await store.getPreferences()).revision);
+  await store.savePreferences({ ...(await store.getPreferences()).preferences, assistantAgent: { providerId: "pi", model: "local", reasoningLevel: "low", permissionMode: "auto" }, implementationAgent: { providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" } }, (await store.getPreferences()).revision);
   await startFixThread(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);
   const [spawn] = spawns();
   expect(spawn).toMatchObject({ projectId: "p1", environment: { type: "project-default" }, providerId: "claude", model: "opus", reasoningLevel: "high", permissionMode: "accept-edits" });
@@ -162,7 +171,7 @@ test("says why the thread couldn't start", async () => {
   await expect(startFixThread(offline.bb, offline.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("Couldn’t start the thread: The machine is offline.");
   const noAgent = host(undefined, null);
   await ownPr(noAgent.store);
-  await expect(startFixThread(noAgent.bb, noAgent.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("bb has no default agent for the review's project. Choose an agent for the Review agent in Review settings.");
+  await expect(startFixThread(noAgent.bb, noAgent.store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).rejects.toThrow("bb has no default agent for the review's project. Choose an agent for the Implementation agent in Review settings");
   expect(noAgent.spawns()).toHaveLength(0);
 });
 
@@ -186,13 +195,13 @@ test("a problem the PR didn't introduce says so, as it would post, while Keep pr
 test("Fix in a new thread and Send mark a pre-existing problem while Settings keeps them apart, and not while it doesn't", async () => {
   for (const preExistingFindings of [true, false]) {
     const { bb, store, spawns } = host();
-    await ownPr(store, { sourceThreadId: "coder", sourceThreadAt: 1 });
+    await ownPr(store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1 });
     await store.upsertDraftComment("pr-1", { file: "src/a.ts", line: 3, side: "RIGHT", introduced: false, body: "Name this better." });
     await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, preExistingFindings } }, (await store.getPreferences()).revision);
     await startFixThread(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);
     expect(spawns()[0].prompt.includes("**Pre-existing:** Name this better.")).toBe(preExistingFindings);
     const sending = sendHost({ coder: { title: "Retry uploads" } });
-    await ownPr(sending.store, { sourceThreadId: "coder", sourceThreadAt: 1 });
+    await ownPr(sending.store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1 });
     await sending.store.upsertDraftComment("pr-1", { file: "src/a.ts", line: 3, side: "RIGHT", introduced: false, body: "Name this better." });
     await sending.store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, preExistingFindings } }, (await sending.store.getPreferences()).revision);
     await send({ bb: sending.bb, store: sending.store, changed: () => {} }, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }]);
@@ -233,4 +242,31 @@ test("a local review with no name of yours names its fix thread by its guide's t
   await store.savePatch("ref-1", PATCH);
   await store.upsertDraftComment("ref-1", { file: "src/a.ts", line: 3, side: "RIGHT", body: "Name this better." });
   expect((await startFixThread(bb, store, "ref-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).title).toBe("Fixes for repo:feature · Retry uploads once");
+});
+
+test("Fix in a new thread takes over from the main thread: the old one is kept, unarchived, an implementer", async () => {
+  const { bb, store } = host(async () => ({ id: "fixer" }), undefined, { threads: {
+    spawn: async () => ({ id: "fixer", environmentId: null }),
+    get: async ({ threadId }: { threadId: string }) => ({ id: threadId, title: "Coder", titleFallback: null, archivedAt: null, deletedAt: null, environmentId: null, status: "idle", visibility: "visible" }),
+  } });
+  await ownPr(store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  expect(await start(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).toMatchObject({ ok: true, threadId: "fixer" });
+  const review = (await store.getReview("pr-1"))!;
+  expect(review.mainThread?.threadId).toBe("fixer");
+  expect(review.implementers).toEqual([expect.objectContaining({ threadId: "coder", until: expect.any(Number) })]);
+});
+
+test("with Send comments to the main thread off, Fix in a new thread only hands over the comments: the draft and the main thread stay as they were", async () => {
+  const { bb, store, spawns } = host();
+  await ownPr(store, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 } });
+  await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, (await store.getPreferences()).revision);
+  const before = await store.getDraft("pr-1");
+  expect(await start(bb, store, "pr-1", [{ file: "src/a.ts", line: 3, side: "RIGHT" }])).toMatchObject({ ok: true, threadId: "fixer", title: "Fixes for web#12 · Retry uploads" });
+  expect(spawns()[0]).toMatchObject({ projectId: "p1", environment: { type: "project-default" } });
+  expect(spawns()[0].prompt).toContain("Name this better.");
+  expect(spawns()[0].prompt).not.toContain("bb review report");
+  expect(await store.getDraft("pr-1")).toEqual(before);
+  const review = (await store.getReview("pr-1"))!;
+  expect(review.mainThread?.threadId).toBe("coder");
+  expect(review.sends ?? []).toEqual([]);
 });

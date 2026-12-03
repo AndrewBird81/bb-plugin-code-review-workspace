@@ -31,7 +31,20 @@ import { defaultName } from "../lib/review-name";
 import { diffAt, guideBehind } from "./feedback-view";
 import type { ReviewMeta } from "./store";
 import { ownPrOf, ownPrUnread, turnOptions } from "./turn-signals";
+import { reviewNamed } from "./targets";
+import { refusedFromAgents } from "./relays";
+import type { PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import type { RpcHandlers, ServeDeps, Subcommands } from "./server-modules";
+
+export const PIN_USAGE = [
+  "usage: bb review pin <review> [--json]",
+  "       bb review unpin <review> [--json]",
+  "",
+  "Pins a review in BB's thread list, in Pinned after your pinned threads, as bb thread pin does a thread; unpin takes it",
+  "out. A review is its key, its id (web#12, api:feat), or its PR's link or owner/repo#n: bb review list shows them, and",
+  "whether each is pinned (pinnedAt). A review in Archive can't be pinned; one you archived comes back with bb review <review>.",
+  "  --json  {ok, review, id, pinnedAt, alreadyPinned} (unpin: alreadyUnpinned); an error is {ok: false, error: {code, message}}",
+].join("\n");
 
 export function register(deps: ServeDeps) {
   const { bb, store, notifications, sync, changed, reviewOwners } = deps;
@@ -347,7 +360,55 @@ export function register(deps: ServeDeps) {
       return { ok: true };
     },
   } satisfies Partial<RpcHandlers>;
+  /** bb review pin and unpin, as bb thread pin and unpin: one review, its pin kept where it was when it's pinned already. */
+  async function setPin(pinned: boolean, args: string[], ctx: PluginCliContext, ownReview: string | undefined): Promise<PluginCliResult> {
+    if (args.includes("--help") || args.includes("-h")) return { exitCode: 0, stdout: PIN_USAGE };
+    const json = args.includes("--json");
+    const rest = args.filter((arg) => arg !== "--json");
+    const fail = (code: string, message: string, exitCode = 1): PluginCliResult => json
+      ? { exitCode, stdout: JSON.stringify({ ok: false, error: { code, message } }) }
+      : { exitCode, stderr: message };
+    const verb = pinned ? "pin" : "unpin";
+    if (rest.length !== 1 || rest[0]!.startsWith("-")) return fail("usage", json ? `Give one review: bb review ${verb} <review> [--json]` : `Give one review.\n${PIN_USAGE}`, 2);
+    const denied = await refusedFromAgents(deps, ownReview, ctx.threadId, "A review's own agent can't pin or unpin reviews.");
+    if (denied) return fail("refused", denied.stderr, denied.exitCode);
+    const given = rest[0]!;
+    const facts = await placeFacts(bb, await store.listReviews());
+    const named = await reviewNamed(store, bb, given, facts);
+    if (!named) return fail("not_found", `No review ${given}. Run \`bb review list\` for their ids, or start one with \`bb review <pr-url | git-ref>\`.`);
+    if ("ambiguous" in named) return fail("ambiguous", named.ambiguous);
+    const key = named.targetKey;
+    const done = await store.exclusive(async (tx) => {
+      const review = await tx.getReview(key);
+      if (!review) return { gone: true as const };
+      const { preferences } = await tx.getPreferences();
+      const already = pinned ? !!review.pinnedAt : !review.pinnedAt;
+      // As the Pin in a review's menu: not for a review in Archive, which BB's list doesn't show.
+      if (pinned && !already) {
+        const turn = await sync.turnOf(review, undefined, turnOptions(preferences));
+        if (turn.group === "archive") return { archived: turn.reason === "archived", label: turn.label, review };
+      }
+      if (!already) await tx.setLifecycle(key, { pinnedAt: pinned ? Date.now() : null });
+      const now = (await tx.getReview(key)) ?? review;
+      return { already, review: now, id: identityIn(facts, await tx.listReviews(), now).id, shown: preferences.threadListReviews };
+    });
+    if ("gone" in done) return fail("not_found", `No review ${given}: it was deleted.`);
+    if ("archived" in done) {
+      const id = identityIn(facts, await store.listReviews(), done.review).id;
+      return fail("archived", done.archived
+        ? `Review ${id} (${key}) is archived. Bring it back with \`bb review ${key}\`, then pin it.`
+        : `Review ${id} (${key}) is in Archive (${done.label}), so it can't be pinned.`);
+    }
+    if (!done.already) changed(key);
+    const pinnedAt = done.review.pinnedAt ?? null;
+    if (json) return { exitCode: 0, stdout: JSON.stringify({ ok: true, review: key, id: done.id, pinnedAt, [pinned ? "alreadyPinned" : "alreadyUnpinned"]: done.already }) };
+    const hidden = pinned && !done.shown ? " Show reviews in the thread list is off in Review settings, so BB's list shows it once that's on." : "";
+    return { exitCode: 0, stdout: `Review ${done.id} (${key}) ${done.already ? `was already ${verb}ned` : `${verb}ned`}.${hidden}` };
+  }
+
   const commands = {
+    pin: (args, ctx, ownReview) => setPin(true, args, ctx, ownReview),
+    unpin: (args, ctx, ownReview) => setPin(false, args, ctx, ownReview),
     async list(args, ctx, ownReview) {
       if (!(await store.getPreferences()).preferences.knobs.reviewCommandInThreads) return runReviewCommand(deps, ["list", ...args], ctx, ownReview);
       if (ownReview !== undefined) return { exitCode: 2, stderr: NOT_LISTED };

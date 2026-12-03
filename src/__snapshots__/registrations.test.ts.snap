@@ -1121,6 +1121,96 @@ exports[`the plugin registers the same RPC methods, tools, CLI subcommands, list
     "presentation": null,
   },
   {
+    "description": "Make one of the reviewer's threads this review's main thread, the implementation thread its Sends go to. The one before is kept.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "force": {
+          "description": "On someone else's PR, past the warning, once the reviewer says so.",
+          "type": "boolean",
+        },
+        "threadId": {
+          "description": "The thread's id, as thr_…",
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "threadId",
+      ],
+      "type": "object",
+    },
+    "instructions": "When the reviewer asks you to send this review's comments to a thread of theirs, link it with set_main_thread. If it refuses, tell the reviewer what it says to do. In a turn the reviewer didn't start, it does nothing: suggest it instead. Post, approve, merge, close or push only with these tools, never with gh, gh api or git push in your shell.",
+    "name": "set_main_thread",
+    "presentation": null,
+  },
+  {
+    "description": "Start a new implementation thread for this review and make it the main thread: in the review's folder, or for a PR with none, a new worktree at its head. With a main thread already, it takes over, told the old thread and the comments out with it. Use it for "come up to speed on this PR" too.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "brief": {
+          "description": "What the thread is to do, in the reviewer's terms.",
+          "maxLength": 20000,
+          "type": "string",
+        },
+        "effort": {
+          "maxLength": 200,
+          "type": "string",
+        },
+        "force": {
+          "description": "On someone else's PR, past the warning, once the reviewer says so.",
+          "type": "boolean",
+        },
+        "fork": {
+          "description": "Fork the main thread instead of starting fresh.",
+          "type": "boolean",
+        },
+        "machine": {
+          "description": "A machine's id or name, for a thread in a new worktree.",
+          "maxLength": 200,
+          "type": "string",
+        },
+        "model": {
+          "maxLength": 200,
+          "type": "string",
+        },
+        "provider": {
+          "maxLength": 200,
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "instructions": "When the reviewer asks for a thread to work on the change, or a new one to take over, call start_main_thread with a brief of what they asked: no comment or line is needed. machine, provider, model and effort override Settings' Implementation agent; fork forks the main thread instead, which keeps what it knows, its agent and machine, and costs more: don't pass machine, provider, model or effort with it. In a turn the reviewer didn't start, it does nothing: suggest it instead. Post, approve, merge, close or push only with these tools, never with gh, gh api or git push in your shell.",
+    "name": "start_main_thread",
+    "presentation": null,
+  },
+  {
+    "description": "Send free text to the review's main thread, after its current turn if it's busy. No comment is needed, and nothing is reported on.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "force": {
+          "description": "On someone else's PR, past the warning, once the reviewer says so.",
+          "type": "boolean",
+        },
+        "text": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "text",
+      ],
+      "type": "object",
+    },
+    "instructions": "When the reviewer asks you to tell the implementation thread something that isn't a draft comment, send it with send_message. With no main thread, it says so: offer start_main_thread. In a turn the reviewer didn't start, it sends nothing: suggest it instead. Post, approve, merge, close or push only with these tools, never with gh, gh api or git push in your shell.",
+    "name": "send_message",
+    "presentation": null,
+  },
+  {
     "description": "Record the result of the review pass you were started for, once. Nothing is posted or drafted.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { skipBbSetup } from "./bb-setup";
 import { chromium } from "playwright";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { mkdir } from "node:fs/promises";
@@ -34,6 +35,7 @@ test.skipIf(!process.env.BB_ACTIVITY_E2E_URL)("guide completion → Needs You po
   });
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await skipBbSetup(page);
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));

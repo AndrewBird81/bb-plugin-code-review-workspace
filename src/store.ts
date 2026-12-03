@@ -164,8 +164,13 @@ export interface ReviewLifecycle {
   feature?: FeatureReview | null;
   /** The thread a Send goes to: the thread that started the folder's review, or a fixer. Null for none yet. */
   mainThread?: MainThread | null;
-  /** The threads that were the main thread before `mainThread`, oldest first. */
+  /** The threads that were the main thread before `mainThread`, oldest first, each with when it stopped (`until`). */
   implementers?: MainThread[];
+  /**
+   * Reports on review passes' findings (`bb review report <passId>:<n>`), by the finding's id, with the finding as it was:
+   * the next pass's merge thread reads them, and a finding declined with a note is settled (src/review-pass.ts).
+   */
+  passReports?: Record<string, PassReport>;
   /** The Sends, oldest first: the last 20, and any a comment or a GitHub thread still names (setLifecycle drops the rest). */
   sends?: SendEntry[];
   /** On your own PR, the GitHub threads sent to a fixer, by the thread's id: the id and Send they went in, and the fixer's report. */
@@ -316,6 +321,19 @@ export interface FeatureReview {
   chosenBase?: string;
   /** The commit where the branch left `baseRef` when the stored diff was read (src/env-diff.ts): file reads take the diff's old side there. */
   mergeBaseRef?: string;
+  /** Where `baseRef` came from at the last read: the branch's PR, the base you chose, or the automatic one. */
+  baseFrom?: "pr" | "chosen" | "automatic";
+  /** Why the last read isn't against the base it names, as when that base is gone from the folder: what it shows instead. Null for none. */
+  baseNotice?: string | null;
+  /** The commits the branch has since it left the base, at the last read (src/env-diff.ts); null when bb couldn't say. */
+  baseCommits?: number | null;
+  /** What the last read diffed against when it isn't `baseRef`, as the commit a gone base left: the base chip says it. */
+  baseUsed?: string | null;
+  /**
+   * The folder was on a detached HEAD, as a jj checkout always is: `branch` is the branch at its HEAD then, else
+   * "@detached", the folder itself. The review reads the folder while it's detached, whatever its HEAD.
+   */
+  detached?: boolean;
   /** The project's GitHub repo, owner/name, from its remote; null without one. The review's own `repo` means it's of a PR. */
   repo: string | null;
   /** The branch the folder is on instead of `branch`: the review is paused until it's back. */
@@ -358,6 +376,13 @@ export interface FeatureReview {
   guideOlderThanDiff?: "update" | "include" | "push" | "pr" | null;
 }
 
+/** A report on a review pass's finding: what the implementer did, and the finding it's on. */
+export interface PassReport {
+  outcome: "done" | "declined"; note?: string; commit?: string; threadId: string | null; at: number; file?: string; line?: number; body: string; source: "focus" | "agent" | "draft";
+  /** The pass's head and diff hash, the code the finding was on: the next pass checks whether its lines changed since. Absent on the first reports. */
+  head?: string | null; diffHash?: string;
+}
+
 /** A thread that fixes the review's comments. */
 export interface MainThread {
   threadId: string;
@@ -373,6 +398,14 @@ export interface MainThread {
    * one (lib/fixer.ts), never its branch, which BB says only later.
    */
   fixer?: { sha: string; at: number };
+  /** Who made it the main thread: bare `bb review` in its folder, the page's picker or Send, `bb review thread`, or the review agent. Absent on records made before it was kept. */
+  setBy?: "bb review" | "picker" | "cli" | "agent";
+  /** What it was told to do when the plugin started it, if it was given a brief. */
+  brief?: string;
+  /** The agent it was started with, when one was chosen (Implementation agent, or the call's own); absent for the project's defaults. */
+  execution?: { hostId?: string; providerId: string; model: string; reasoningLevel: string };
+  /** On `implementers`: when it stopped being the main thread. Absent on records made before it was kept. */
+  until?: number;
 }
 
 /** One Send or Send now. The diff it was sent at is kept as the snapshot `send:<n>`. */

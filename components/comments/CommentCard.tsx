@@ -26,7 +26,7 @@ import { MoveToSummary } from "./MoveToSummary";
 import { ReplyBox } from "./ReplyBox";
 import { CommentEditorMenu } from "../OpenInEditor";
 import { useComments } from "./store";
-import { SendNow, useSendable } from "../SendNow";
+import { ChooseToSend, SendNow, useSendable } from "../SendNow";
 import { useStatusFacts } from "../../lib/review-links";
 import { postable } from "../../src/draft";
 import { FixButtons, FixReport, FixUndo, marksPreExisting } from "./FixTracking";
@@ -370,7 +370,7 @@ function DraftCard({ targetKey, item }: { targetKey: string; item: DraftItem }) 
           <Button variant="ghost" size="sm" aria-label={`Edit comment on ${where}`} className={ACTION} {...whileBusy(draft.busy, draft.writing)} onClick={() => { if (!draft.busy && !draft.writing) draft.openComposer(comment, false); }}><Icon name="Edit" className="size-3.5" aria-hidden />Edit</Button>
           {/* Once it has a discussion, Reply at its foot goes on with it. */}
           {!item.discussion && !box && <Button variant="ghost" size="sm" aria-label={`Ask agent about the comment on ${where}`} className={cn(ACTION, "text-(--ansi-13) hover:text-(--ansi-13)")} {...whileBusy(draft.busy, draft.writing)} onClick={() => { if (!draft.busy && !draft.writing) draft.openComposer(comment, false, true); }}><Icon name="Sparkles" className="size-3.5" aria-hidden />Ask agent</Button>}
-          {sendable && <SendNow targetKey={targetKey} comment={comment} to={sendable} className={ACTION} onNote={setSendNote} />}
+          {sendable === "choose" ? <ChooseToSend targetKey={targetKey} className={ACTION} /> : sendable && <SendNow targetKey={targetKey} comment={comment} to={sendable} className={ACTION} onNote={setSendNote} />}
           {preExisting && item.state !== "older-diff" && marksPreExisting(comment) && <Button variant="ghost" size="sm" className={ACTION} {...whileBusy(draft.busy)} onClick={() => { if (!draft.busy) void draft.markPreExisting(comment, comment.introduced !== false); }}>
             <Icon name="History" className="size-3.5" aria-hidden />{comment.introduced === false ? "Mark as from this PR" : "Mark as pre-existing"}
           </Button>}

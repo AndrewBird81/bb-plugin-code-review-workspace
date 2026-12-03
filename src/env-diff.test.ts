@@ -1,6 +1,6 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { changedFiles } from "./patch";
-import { hiddenFileNotice, isSecretPath, readFeatureDiff, type FeatureDiff } from "./env-diff";
+import { branchAtHead, hiddenFileNotice, isSecretPath, readFeatureDiff, type FeatureDiff } from "./env-diff";
 import { BASE_SHA, folderHost, type Folder } from "./env-diff.test-support";
 
 const feature = { environmentId: "env1", machine: "MaxBook", repo: "acme/api" };
@@ -111,7 +111,7 @@ test("automatic base: of bb's bases and their copies on origin, the one the bran
   expect(await base({ ...stale, refs: {} }, { baseRef: "origin/v1.7.0" })).toBe("origin/v1.7.0");
   expect(await base({ ...stale, refs: {} })).toBe("main");
   // A worktree reset to origin/v1.7.0 has it as its base once you choose it; an open PR's base wins over that.
-  expect(await base(stale, { chosenBase: "origin/v1.7.0" })).toBe("origin/v1.7.0");
+  expect(await base({ ...stale, refs: { ...stale.refs, "origin/v1.7.0": { ahead: 9 } } }, { chosenBase: "origin/v1.7.0" })).toBe("origin/v1.7.0");
   expect(await base({ ...stale, prBase: "staging" }, { chosenBase: "origin/v1.7.0" })).toBe("staging");
   // bb can't say whether there's a PR: the base you chose stays.
   expect(await base({ ...stale, prLookup: "unavailable" }, { chosenBase: "main", baseRef: "staging" })).toBe("main");
@@ -166,4 +166,103 @@ test("an offline machine, a removed folder, and a failed read each say what happ
   expect(await read({ files, filesFailure: { outcome: "not_applicable", reason: "non_git_environment", message: "Workspace diff is not available for non-git environments" } }))
     .toEqual({ outcome: "unavailable", message: "This folder isn’t a git repository, so it has no changes to review." });
   expect(await read({ files, env: { status: "provisioning" } })).toEqual({ outcome: "unavailable", message: "The folder is still being set up. Try again in a moment." });
+});
+
+test("a base you chose that's gone, as a parent squash-merged and deleted, falls back to where the branch last left it, and says so", async () => {
+  const LAST = "ab".repeat(20);
+  const folder: Folder = { files: [{ path: "a.ts" }], gone: ["origin/feat/parent"], refs: { main: { ahead: 5 }, "origin/main": { ahead: 3 }, [LAST]: { ahead: 1 } } };
+  const diff = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, chosenBase: "origin/feat/parent", baseRef: "origin/feat/parent", mergeBaseRef: LAST }));
+  // Its commits since the base are read once here, for the page's base chip, which reads no git.
+  expect(diff).toMatchObject({ base: "origin/feat/parent", mergeBaseRef: LAST, baseFrom: "chosen", baseCommits: 1 });
+  // It names what the diff was really against, so the base chip agrees with the notice.
+  expect(diff.baseUsed).toBe(LAST);
+  expect(diff.baseNotice).toMatch(/^origin\/feat\/parent is gone from the folder, merged or deleted, so the diff is against abababa/);
+  // An automatic base that's gone does the same, rather than fall back to main and show the parent's commits.
+  const auto = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, baseRef: "origin/feat/parent", mergeBaseRef: LAST }));
+  expect(auto).toMatchObject({ mergeBaseRef: LAST, baseFrom: "automatic", baseNotice: expect.stringContaining("is gone") });
+  // A last commit the head no longer has: the automatic base, and the notice says the chosen one is gone.
+  const moved = available(await readFeatureDiff(folderHost({ ...folder, refs: { ...folder.refs, [LAST]: { ahead: 1, behind: 2 } } }).bb, { ...feature, chosenBase: "origin/feat/parent", mergeBaseRef: LAST }));
+  expect(moved).toMatchObject({ base: "origin/main", baseFrom: "automatic", baseUsed: null, baseNotice: "The base you chose, origin/feat/parent, is gone from the folder, so the diff is against the automatic base." });
+  // One that's there: no notice.
+  expect(available(await readFeatureDiff(folderHost(folder).bb, { ...feature, chosenBase: "main" }))).toMatchObject({ base: "main", baseFrom: "chosen", baseNotice: null });
+});
+
+test("a folder working on its default branch is against its copy on origin, so unpushed commits show", async () => {
+  const folder: Folder = { files: [{ path: "a.ts" }], env: { branchName: "main" }, refs: { main: { ahead: 0 }, "origin/main": { ahead: 2 } } };
+  expect(available(await readFeatureDiff(folderHost(folder).bb, { ...feature, repo: null }))).toMatchObject({ base: "origin/main", baseFrom: "automatic" });
+});
+
+test("a stacked branch is against its parent: the head of an open PR it's built on, read once for a few minutes", async () => {
+  const gh = vi.fn(async (_args: string[]) => ({ code: 0, stderr: "", stdout: JSON.stringify([
+    { number: 1, url: "u1", headRefName: "feat/parent", baseRefName: "main" },
+    { number: 2, url: "u2", headRefName: "feat/qa", baseRefName: "feat/parent" },
+    { number: 3, url: "u3", headRefName: "feat/other", baseRefName: "main" },
+    { number: 4, url: "u4", headRefName: "feat/fork", baseRefName: "main", isCrossRepository: true },
+  ]) }));
+  const folder: Folder = {
+    files: [{ path: "a.ts" }], env: { branchName: "feat/qa" },
+    refs: { main: { ahead: 3 }, "origin/main": { ahead: 3 }, "origin/feat/parent": { ahead: 1 }, "origin/feat/other": { ahead: 2, behind: 4 }, "origin/feat/fork": { ahead: 1 } },
+  };
+  const { bb } = folderHost(folder);
+  expect(available(await readFeatureDiff(bb, { ...feature, repo: "acme/stack" }, [], gh))).toMatchObject({ base: "origin/feat/parent", baseFrom: "automatic" });
+  expect(gh.mock.calls[0]![0]).toEqual(expect.arrayContaining(["pr", "list", "--repo", "acme/stack", "--state", "open"]));
+  await readFeatureDiff(bb, { ...feature, repo: "acme/stack" }, [], gh);
+  expect(gh).toHaveBeenCalledTimes(1);
+  // Without gh, or when it fails, the rest as before.
+  expect(available(await readFeatureDiff(bb, { ...feature, repo: "acme/stack2" }))).toMatchObject({ base: "main" });
+  const failing = vi.fn(async () => ({ code: 1, stderr: "gh: not logged in", stdout: "" }));
+  expect(available(await readFeatureDiff(bb, { ...feature, repo: "acme/stack3" }, [], failing))).toMatchObject({ base: "main" });
+});
+
+test("the branch at a detached HEAD: the review's own tried first, the rest stopping at the first, kept per head; a list BB cut short says so", async () => {
+  const folder: Folder = { files: [{ path: "a.ts" }], env: { branchName: null }, head: "c1".repeat(20), refs: { "feat/own": { ahead: 0 }, main: { ahead: 2 }, "feat/a": { ahead: 0 }, "feat/b": { ahead: 0 } } };
+  folder.answers = { branches: () => ({ branches: ["main", "feat/a", "feat/b"], branchesTruncated: false, selectedBranch: null }) };
+  const host = folderHost(folder);
+  const env = { id: "env-at-head-1", defaultBranch: "main" };
+  expect(await branchAtHead(host.bb, env, "feat/own")).toEqual({ branch: "feat/own", truncated: false });
+  // Its own first: no list read.
+  expect(host.calls.filter((call) => call.method === "branches")).toEqual([]);
+  // Another folder: the first branch at HEAD, the default branch last, and the list read once.
+  const other = { id: "env-at-head-2", defaultBranch: "main" };
+  expect(await branchAtHead(host.bb, other)).toEqual({ branch: "feat/a", truncated: false });
+  expect(host.calls.filter((call) => call.method === "branches")).toHaveLength(1);
+  // Kept for this head: checked with one read, the list not read again.
+  const before = host.calls.length;
+  expect(await branchAtHead(host.bb, other)).toEqual({ branch: "feat/a", truncated: false });
+  expect(host.calls.slice(before).map((call) => call.input.mergeBaseBranch ?? null)).toEqual([null, "feat/a"]);
+  // None found among only some branches: it says so.
+  folder.answers = { branches: () => ({ branches: ["main"], branchesTruncated: true, selectedBranch: null }) };
+  expect(await branchAtHead(host.bb, { id: "env-at-head-3", defaultBranch: "main" })).toEqual({ branch: null, truncated: true });
+});
+
+test("a stacked parent's counts follow the head: rebased off it, the next read is against main; gh failing is asked again only after a minute", async () => {
+  const gh = vi.fn(async (_args: string[]) => ({ code: 0, stderr: "", stdout: JSON.stringify([{ number: 1, url: "u1", headRefName: "feat/parent", baseRefName: "main" }]) }));
+  const folder: Folder = { files: [{ path: "a.ts" }], env: { branchName: "feat/qa" }, head: "d1".repeat(20), refs: { main: { ahead: 3 }, "origin/feat/parent": { ahead: 1 } } };
+  const { bb } = folderHost(folder);
+  const repo = "acme/restack";
+  expect(available(await readFeatureDiff(bb, { ...feature, environmentId: "env-restack", repo }, [], gh))).toMatchObject({ base: "origin/feat/parent" });
+  // Rebased onto main: a new head, and the parent's no longer under it.
+  Object.assign(folder, { head: "d2".repeat(20), refs: { main: { ahead: 1 }, "origin/feat/parent": { ahead: 1, behind: 3 } } });
+  expect(available(await readFeatureDiff(bb, { ...feature, environmentId: "env-restack", repo }, [], gh))).toMatchObject({ base: "main" });
+  // The PR list itself was read once.
+  expect(gh).toHaveBeenCalledTimes(1);
+  const failing = vi.fn(async () => ({ code: 1, stderr: "gh: not logged in", stdout: "" }));
+  await readFeatureDiff(bb, { ...feature, repo: "acme/failing" }, [], failing);
+  await readFeatureDiff(bb, { ...feature, repo: "acme/failing" }, [], failing);
+  expect(failing).toHaveBeenCalledTimes(1);
+});
+
+test("a copy of the folder's own branch on GitHub, under another name, is never its stacked parent", async () => {
+  const gh = vi.fn(async (_args: string[]) => ({ code: 0, stderr: "", stdout: JSON.stringify([{ number: 1, url: "u1", headRefName: "feat/nice", baseRefName: "main" }]) }));
+  const folder: Folder = { files: [{ path: "a.ts" }], env: { branchName: "feat/qa" }, refs: { main: { ahead: 3 }, "origin/feat/nice": { ahead: 1 } } };
+  const read = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, repo: "acme/own-copy", branch: "feat/qa", remoteBranch: "feat/nice" }, [], gh));
+  expect(read.base).toBe("main");
+});
+
+test("a detached folder whose PR gh can't read keeps its stored base, as a branch's does", async () => {
+  const failing = vi.fn(async () => ({ code: 1, stderr: "gh: HTTP 502", stdout: "" }));
+  const folder: Folder = { files: [{ path: "a.ts" }], env: { branchName: null }, refs: { "feat/jj": { ahead: 0 }, main: { ahead: 3 }, staging: { ahead: 1 } } };
+  folder.answers = { branches: () => ({ branches: ["main", "feat/jj"], selectedBranch: null }) };
+  const read = available(await readFeatureDiff(folderHost(folder).bb, { ...feature, repo: "acme/jj-502", branch: "feat/jj", detached: true, baseRef: "staging" }, [], failing));
+  expect(read).toMatchObject({ base: "staging", baseFrom: "automatic" });
 });

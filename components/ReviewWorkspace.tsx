@@ -1521,7 +1521,8 @@ export const ReviewWorkspace = memo(function ReviewWorkspace({ targetKey }: { ta
   // Settings → Reading can turn the keys off, all but Esc.
   const shortcutsOn = useKnob("singleKeyShortcuts");
   // The review's main thread, named for Send now and its tab's entries.
-  const mainThreadId = useKnob("sendToThread") ? recipientOf(review) : null;
+  const sendToThread = useKnob("sendToThread");
+  const mainThreadId = sendToThread ? recipientOf(review) : null;
   mainThreadRef.current = mainThreadId;
   const { thread: mainLink } = useMainThread(targetKey, review);
   // The comments sent to it: Ready to re-review, or reported so far once it stops.
@@ -1566,8 +1567,8 @@ export const ReviewWorkspace = memo(function ReviewWorkspace({ targetKey }: { ta
     reveal: showComment, showLocation, followUp, askAgent, openFinish: showDraftSummary,
     fullscreen: { available: canFullscreen, on: fullscreen, toggle: toggleFullscreen }, leave,
     snooze, rebuild, reload: load, pinnable: preferences?.preferences.threadListReviews === true, showShortcuts,
-    shortcuts: shortcutsOn, mainThread, patch, injection,
-  } : null, [targetKey, review, guide, sections, activeId, selectChapter, layout, toggleNav, findInReview, navView, changeNavView, shownPanel, openPanel, togglePanel, closePanel, views, toggleViewed, markChapterViewed, nextUnviewed, foldAllFiles, baselineSha, compareFrom, pickCompare, flip, since, sinceOnly, sinceError, sinceWhat, diffLayout, toggleLayout, newFiles, changeNewFiles, markdownFiles, changeMarkdownFiles, unifiedOnly, wrapLines, changeWrap, hideWhitespace, changeHideWhitespace, showThreads, setShowThreads, commentsFolded, changeCommentsFolded, showComment, showLocation, followUp, askAgent, showDraftSummary, canFullscreen, fullscreen, toggleFullscreen, leave, snooze, rebuild, load, preferences, showShortcuts, shortcutsOn, mainThread, patch, injection, identity?.id, identity?.name]);
+    shortcuts: shortcutsOn, mainThread, sendToThread, patch, injection,
+  } : null, [targetKey, review, guide, sections, activeId, selectChapter, layout, toggleNav, findInReview, navView, changeNavView, shownPanel, openPanel, togglePanel, closePanel, views, toggleViewed, markChapterViewed, nextUnviewed, foldAllFiles, baselineSha, compareFrom, pickCompare, flip, since, sinceOnly, sinceError, sinceWhat, diffLayout, toggleLayout, newFiles, changeNewFiles, markdownFiles, changeMarkdownFiles, unifiedOnly, wrapLines, changeWrap, hideWhitespace, changeHideWhitespace, showThreads, setShowThreads, commentsFolded, changeCommentsFolded, showComment, showLocation, followUp, askAgent, showDraftSummary, canFullscreen, fullscreen, toggleFullscreen, leave, snooze, rebuild, load, preferences, showShortcuts, shortcutsOn, mainThread, sendToThread, patch, injection, identity?.id, identity?.name]);
 
   // A comment asked for from another page, as its row on a thread's Review tab asks, whether the review opens now or
   // is open already: it shows once the page has its guide.

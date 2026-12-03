@@ -1,6 +1,9 @@
 // BB's thread pages: Review changes starts or opens a folder's review, as bb review with no arguments does, and the
 // index and review reads behind it and the Review tab read only the plugin's own records, never the folder's diff.
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+// GitHub can't be reached: a stacked branch's parent isn't looked for.
+vi.mock("./gh", async (orig) => ({ ...(await orig<any>()), runGh: vi.fn(async () => ({ stdout: "", stderr: "no GitHub here", code: 1 })) }));
 import { folderHost } from "./env-diff.test-support";
 import { featureKey } from "./targets";
 import { defaultPreferences } from "./preferences";
@@ -45,7 +48,7 @@ test("Review changes starts the folder's review as bb review does, addressed to 
   const s = await setup();
   expect(await s.call("reviewThreadChanges", { threadId: "sub" })).toEqual({ ok: true, targetKey: key });
   const listed = await s.call("threadLinks", null);
-  expect(listed.reviews).toEqual([{ targetKey: key, createdAt: expect.any(Number), main: "sub", threads: ["sub"], folder: { environmentId: "env1", branch: "feat/qa", paused: false } }]);
+  expect(listed.reviews).toEqual([{ targetKey: key, createdAt: expect.any(Number), main: "sub", threads: ["sub"], id: "api:feat/qa", folder: { environmentId: "env1", branch: "feat/qa", paused: false } }]);
   await expect.poll(() => s.spawns.length).toBe(1);
   const reads = s.calls.length;
   expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: true, targetKey: key });
@@ -55,8 +58,8 @@ test("Review changes starts the folder's review as bb review does, addressed to 
 });
 
 test("Review changes says why when the folder can't be reviewed, and starts nothing", async () => {
-  const s = await setup({ branchName: null });
-  expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: false, error: expect.stringContaining("isn’t on a branch") });
+  const s = await setup({ isGitRepo: false });
+  expect(await s.call("reviewThreadChanges", { threadId: "main" })).toEqual({ ok: false, error: expect.stringContaining("isn’t a git repository") });
   expect(await s.call("threadLinks", null)).toEqual({ reviewChangesLine: true, reviews: [], agents: [] });
   expect(s.spawns).toHaveLength(0);
 });
@@ -87,12 +90,21 @@ test("the index lists each review by its main thread, the threads before it, its
   const listed = await s.call("threadLinks", null);
   expect(listed.reviewChangesLine).toBe(false);
   expect([...listed.reviews].sort((a, b) => a.createdAt - b.createdAt)).toEqual([
-    { targetKey: "br-a", createdAt: 1, main: "fresh", threads: ["fresh", "first", "sent-to"], folder: { environmentId: "env2", branch: "bb/x-thr_9", paused: true } },
-    { targetKey: "pr-b", createdAt: 2, main: "pr-fixer", threads: ["pr-fixer"], folder: null },
+    { targetKey: "br-a", createdAt: 1, main: "fresh", threads: ["fresh", "first", "sent-to"], id: "api:feat/x", folder: { environmentId: "env2", branch: "bb/x-thr_9", paused: true } },
+    { targetKey: "pr-b", createdAt: 2, main: "pr-fixer", threads: ["pr-fixer"], id: "api#4", folder: null },
   ]);
   expect(listed.agents).toEqual(["agent-b"]);
   await s.call("threadReview", { targetKey: "br-a" });
   expect(s.calls).toEqual([]);
+});
+
+test("with Send to thread off, no thread is a review's main thread to its pages, though it stays linked", async () => {
+  const s = await setup();
+  const store = testStore(s.bb);
+  await store.saveReview({ targetKey: "pr-b", kind: "pr", repo: "acme/api", number: 4, status: "ready", createdAt: 2 });
+  await store.setLifecycle("pr-b", { mainThread: { threadId: "pr-fixer", environmentId: null, origin: "fresh", since: 2 } });
+  await store.savePreferences({ ...defaultPreferences, knobs: { ...defaultPreferences.knobs, sendToThread: false } }, 0);
+  expect((await s.call("threadLinks", null)).reviews).toEqual([{ targetKey: "pr-b", createdAt: 2, main: null, threads: ["pr-fixer"], folder: null }]);
 });
 
 test("a review as a thread page reads it: its place for its id, and only its open comments counted", async () => {
@@ -170,7 +182,9 @@ test("a review re-homed to its fixer's worktree opens as it is from the fixer's 
   expect(cli).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("(pr-1), as it was; nothing was rebuilt") });
   expect((await store.listReviews()).map((review) => review.targetKey)).toEqual(["pr-1"]);
   expect((await store.getReview("pr-1"))?.mainThread?.threadId).toBe("fixer1");
+  // Nothing read of the folder: a PR's review's Diff line counts the PR's commits, not the folder's.
   expect(s.calls).toEqual([]);
+  expect(cli.stdout).toContain("Diff: ");
   expect(s.spawns).toEqual([]);
 });
 

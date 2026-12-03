@@ -5,14 +5,14 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { placeOn, reanchorDraft, type FeatureReview, type MainThread, type PushRun, type ReviewLifecycle, type ReviewMeta, type Store } from "./store";
 import type { AsyncStore } from "./store-queue";
-import { baseCandidates, branchPr, commitsSince, diffFilesHead, folderHas, folderHasBranch, folderHasSince, folderHead, isNotFound, isSecretPath, readFeatureDiff, readFeatureRevisions, type FeatureDiff, type FolderPr, type HiddenFile } from "./env-diff";
+import { baseCandidates, branchAtHead, branchPr, commitsSince, DETACHED, ownBranches, diffFilesHead, folderHas, folderHasBranch, folderHasSince, folderHead, isNotFound, isSecretPath, readFeatureDiff, readFeatureRevisions, type FeatureDiff, type FolderPr, type HiddenFile } from "./env-diff";
 import { featureKey, mergedSurvivor, prReviewKey, targetKey } from "./targets";
 import { stopFocusRunIn } from "./focus-run";
 import { beginGuide, guideWriterUnavailable, stopGuide } from "./generate";
-import { pruneDiffs } from "./feedback-view";
+import { prCommits, pruneDiffs } from "./feedback-view";
 import { readPrSnapshot } from "./pr-snapshot";
 import { prHead } from "./own-pr";
-import { ensureGitHeaders, splitPatchByFile } from "./patch";
+import { changedFiles, ensureGitHeaders, splitPatchByFile } from "./patch";
 import { normalizedFileHash } from "./diff-hash";
 import { machineStatus } from "./machines";
 import { identityIn, placeFacts, remoteRepo } from "./review-places";
@@ -124,10 +124,18 @@ async function sharedMain(bb: BbPluginApi, main: Thread, above: readonly Thread[
   return reach < 0 ? null : { main: above[reach]!, covers };
 }
 
-/** What a folder's review needs to know of it: bb's environment, its machine's name, and its project's GitHub repo. */
-interface Folder { env: Environment & { path: string; branchName: string }; machine: string; repo: string | null }
+/**
+ * What a folder's review needs to know of it: bb's environment, its machine's name, and its project's GitHub repo. On a
+ * detached HEAD (`detached`), as a jj checkout always is, `env.branchName` is the branch at its HEAD (in colocated jj,
+ * the bookmark at `@-`), else "@detached", the folder itself: what its review is keyed by.
+ */
+interface Folder { env: Environment & { path: string; branchName: string }; machine: string; repo: string | null; detached: boolean; /** Detached, with no branch found at HEAD among only some of the branches BB listed. */ headUnsure?: boolean }
 
-async function folderOf(bb: BbPluginApi, environmentId: string): Promise<Folder | { error: string }> {
+/**
+ * The folder `environmentId`, as its review needs it. `prefer`, on a detached HEAD: the branch its review was keyed by,
+ * tried first.
+ */
+async function folderOf(bb: BbPluginApi, environmentId: string, prefer?: string | null): Promise<Folder | { error: string }> {
   let env: Environment;
   try {
     env = await bb.sdk.environments.get({ environmentId });
@@ -136,12 +144,14 @@ async function folderOf(bb: BbPluginApi, environmentId: string): Promise<Folder 
   }
   if (env.status !== "ready" || !env.path) return { error: "This thread’s folder isn’t ready yet. Try again once it is." };
   if (!env.isGitRepo) return { error: "This thread’s folder isn’t a git repository, so it has no changes to review." };
-  if (!env.branchName) return { error: "This thread’s folder isn’t on a branch, so there’s no feature to review. Check out a branch, or pass a git ref." };
-  const [machine, project] = await Promise.all([
+  const detached = !env.branchName;
+  const [machine, project, atHead] = await Promise.all([
     machineStatus(bb, env.hostId),
     bb.sdk.projects.get({ projectId: env.projectId }).catch(() => null),
+    detached ? branchAtHead(bb, env, prefer) : null,
   ]);
-  return { env: env as Folder["env"], machine: machine?.name ?? "its machine", repo: remoteRepo(project?.gitRemoteUrl) };
+  const branchName = env.branchName ?? atHead?.branch ?? DETACHED;
+  return { env: { ...env, path: env.path, branchName }, machine: machine?.name ?? "its machine", repo: remoteRepo(project?.gitRemoteUrl), detached, ...atHead?.truncated ? { headUnsure: true } : {} };
 }
 
 /** What the review says when a folder has nothing to show. */
@@ -151,6 +161,9 @@ function nothingToReview(read: Extract<FeatureDiff, { outcome: "available" }>): 
     : `No changes found in the folder against ${read.base}.`;
 }
 
+/** What a read says of its base, as the review keeps it: the base, where the branch left it, where it came from, and why it isn't that base. */
+const readBase = (read: Extract<FeatureDiff, { outcome: "available" }>) => ({ baseRef: read.base, mergeBaseRef: read.mergeBaseRef, baseFrom: read.baseFrom, baseNotice: read.baseNotice, baseCommits: read.baseCommits ?? undefined, baseUsed: read.baseUsed ?? undefined });
+
 /**
  * Keep what a read of the folder found as the review's diff, in the caller's block: the patch, its comments moved with
  * their lines, the base, and the revisions and hidden files beside it (src/env-diff.ts diffFilesHead).
@@ -159,7 +172,7 @@ async function saveRead(tx: AsyncStore, key: string, feature: FeatureReview, rea
   const previous = await tx.patch(key);
   await tx.savePatch(key, read.patch);
   if (previous) await tx.rebaseDraftComments(key, await reanchorDraft(tx, key, previous, read.patch));
-  await tx.setLifecycle(key, { feature: { ...feature, baseRef: read.base, mergeBaseRef: read.mergeBaseRef, pausedOn: null, changedFiles: null } });
+  await tx.setLifecycle(key, { feature: { ...feature, ...readBase(read), pausedOn: null, changedFiles: null } });
   await pruneDiffs(tx, (await tx.getReview(key))!);
   await tx.saveSnapshotFiles(key, diffFilesHead(await tx.patchHash(key)), { revisions: read.revisions, hidden: read.hidden });
 }
@@ -168,11 +181,17 @@ async function saveRead(tx: AsyncStore, key: string, feature: FeatureReview, rea
  * The lifecycle that records `main` as the review's main thread, the one before it, if any, kept as an implementer:
  * adopted, one already working in the folder, or fresh, one a Send started.
  */
-export function mainThreadState(review: Pick<ReviewMeta, "mainThread" | "implementers"> | null, main: Pick<Thread, "id" | "environmentId">, now: number, origin: MainThread["origin"] = "adopted", fixer?: MainThread["fixer"]): ReviewLifecycle {
-  const mainThread: MainThread = { threadId: main.id, environmentId: main.environmentId ?? null, origin, since: now, ...fixer ? { fixer } : {} };
+export function mainThreadState(review: Pick<ReviewMeta, "mainThread" | "implementers"> | null, main: Pick<Thread, "id" | "environmentId">, now: number, origin: MainThread["origin"] = "adopted", fixer?: MainThread["fixer"], made: Pick<MainThread, "setBy" | "brief" | "execution"> = { setBy: "bb review" }): ReviewLifecycle {
+  const mainThread: MainThread = { threadId: main.id, environmentId: main.environmentId ?? null, origin, since: now, ...fixer ? { fixer } : {}, ...made };
   const before = review?.mainThread;
-  // The thread a Send goes to until Send has its own (src/fix-handoff.ts), and its title as the review shows it.
-  return { mainThread, sourceThreadId: main.id, sourceThreadAt: now, ...before ? { implementers: [...review.implementers ?? [], before] } : {} };
+  // sourceThreadId stays as history: the last thread linked, which a fixer's machine is read from (src/own-pr.ts).
+  return { mainThread, sourceThreadId: main.id, sourceThreadAt: now, ...before ? { implementers: [...review.implementers ?? [], { ...before, until: now }] } : {} };
+}
+
+/** The lifecycle that leaves the review with no main thread, the one it had kept as an implementer since `now`. */
+export function detachedState(review: Pick<ReviewMeta, "mainThread" | "implementers">, now: number): ReviewLifecycle {
+  const before = review.mainThread;
+  return { mainThread: null, ...before ? { implementers: [...review.implementers ?? [], { ...before, until: now }] } : {} };
 }
 
 /**
@@ -221,7 +240,7 @@ async function prReviewToJoin(deps: Deps, folder: Folder): Promise<ReviewMeta | 
  */
 async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null, options: { name?: string; context?: string; chosenBase?: string } = {}, covers?: Map<string, string | null>): Promise<{ opened: Opened; run?: () => Promise<void> } | { error: string }> {
   const { bb, store } = deps;
-  const { env, machine, repo } = folder;
+  const { env, machine, repo, detached } = folder;
   // A review re-homed to a fixer's worktree, on that worktree's branch, is the folder's review: its key is its old folder's;
   // so is one that followed the folder onto this branch. A key whose review moved on gives way to the next; one merged
   // into another review of its PR, which goes on, to that one.
@@ -237,8 +256,13 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
     exact = featureKey(env.id, env.branchName, n);
     keyed = reviews.find((review) => review.targetKey === exact);
   }
+  // A detached folder whose HEAD moved off the branch it was keyed by, as jj's does with each change, keeps its review,
+  // while no branch is at HEAD; another branch at HEAD is that branch's work, with a review of its own.
+  const detachedReview = () => detached ? reviews.map(featureOf).find((review) => !!review?.feature.detached && review.feature.environmentId === env.id
+    && (env.branchName === DETACHED || review.feature.branch === env.branchName)
+    && !review.feature.folderGone && !review.archivedAt && !prEnded(review) && !review.mergedInto)?.targetKey : undefined;
   let key = survivor ?? (reviews.some((review) => review.targetKey === exact) ? exact
-    : reviewOfFolder(reviews.filter((review) => !movedOn(review, env.branchName)), env.id, env.branchName)?.targetKey ?? exact);
+    : reviewOfFolder(reviews.filter((review) => !movedOn(review, env.branchName)), env.id, env.branchName)?.targetKey ?? detachedReview() ?? exact);
   let existing = await store.getReview(key);
   const joining = !existing && main ? await prReviewToJoin(deps, folder) : null;
   if (joining) [key, existing] = [joining.targetKey, joining];
@@ -251,7 +275,7 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
     if (!main) return { error: "Couldn’t tell which thread leads the work in this folder: BB didn’t answer for one of this thread’s parents. Try again in a moment." };
     const unavailable = await guideWriterUnavailable(bb, store);
     if (unavailable) return { error: unavailable };
-    read = await readFeatureDiff(bb, { environmentId: env.id, machine, repo, branch: env.branchName, chosenBase: options.chosenBase });
+    read = await readFeatureDiff(bb, { environmentId: env.id, machine, repo, branch: env.branchName, chosenBase: options.chosenBase, ...folder.detached ? { detached: true } : {} }, [], deps.gh.runGh);
     if (read.outcome !== "available") return { error: read.message };
     if (!read.patch.trim()) return { error: nothingToReview(read) };
   }
@@ -271,7 +295,7 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
       joined = true;
       const feature: FeatureReview = {
         environmentId: env.id, hostId: env.hostId, machine, path: env.path, branch: env.branchName, baseRef: review.base ?? env.defaultBranch ?? "main", repo,
-        ...review.head && review.head !== env.branchName ? { remoteBranch: review.head } : {}, joinedAt: now,
+        ...review.head && review.head !== env.branchName ? { remoteBranch: review.head } : {}, joinedAt: now, ...detached ? { detached: true } : {},
       };
       await tx.setLifecycle(key, { feature, ...review.mainThread?.threadId === main!.id ? {} : mainThreadState(review, main!, now), ...review.userArchivedAt ? { userArchivedAt: null } : {} });
     } else if (joining) {
@@ -279,7 +303,7 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
     } else if (!review) {
       // Read first above, unless another call started it meanwhile: this one only opens it.
       if (!main || !read || read.outcome !== "available") return { error: "This folder’s review was deleted just now. Run bb review again to start a new one." };
-      const feature: FeatureReview = { environmentId: env.id, hostId: env.hostId, machine, path: env.path, branch: env.branchName, baseRef: read.base, ...options.chosenBase ? { chosenBase: options.chosenBase } : {}, mergeBaseRef: read.mergeBaseRef, repo };
+      const feature: FeatureReview = { environmentId: env.id, hostId: env.hostId, machine, path: env.path, branch: env.branchName, baseRef: read.base, ...options.chosenBase ? { chosenBase: options.chosenBase } : {}, mergeBaseRef: read.mergeBaseRef, repo, ...detached ? { detached: true } : {} };
       // Named after the main thread, as it's called now. Kept as "ref" with no cwd, so 1.7.0 never runs git on it.
       const title = threadTitle(main) ?? undefined;
       await tx.saveReview({ targetKey: key, kind: "ref", gitRef: env.branchName, ...title ? { title } : {}, status: "generating", createdAt: now, projectId: env.projectId });
@@ -297,6 +321,10 @@ async function openFolderReview(deps: Deps, folder: Folder, main: Thread | null,
       }
       // Asked for again, it's back from your archive.
       if (review.userArchivedAt) await tx.setLifecycle(key, { userArchivedAt: null });
+      // Its folder detached since, as jj colocated in it does: read while it's detached, not paused as off its branch.
+      if (detached && review.feature && review.feature.environmentId === env.id && !review.feature.detached && !review.feature.workBranch) {
+        await tx.setLifecycle(key, { feature: { ...review.feature, detached: true } });
+      }
     }
     const changed = created || joined || !!replaced || !!movedFrom || !!review?.userArchivedAt || options.name !== undefined || options.context !== undefined;
     if (options.context !== undefined) await tx.setReviewContext(key, options.context.trim() || null);
@@ -364,7 +392,9 @@ async function callerFolder(deps: Deps, threadId: string): Promise<{ caller: Thr
   const agents = "This thread is one of Code Review Workspace’s agents, or works under one, so it can’t start a review of its folder. Run it in a thread working on the change.";
   // A hidden subagent of yours may run bb review; the thread it leads to may not be hidden.
   if (await pluginThread(deps, caller, false)) return { exitCode: 2, stderr: agents };
-  const folder = await folderOf(bb, caller.environmentId);
+  // On a detached HEAD, the branch its review was keyed by is tried first.
+  const keyed = (await deps.store.listReviews()).map(featureOf).find((review) => review?.feature.detached && review.feature.environmentId === caller!.environmentId && !review.feature.folderGone)?.feature.branch;
+  const folder = await folderOf(bb, caller.environmentId, keyed);
   if ("error" in folder) return { exitCode: 1, stderr: folder.error };
   // Unknown, it starts no review, and an existing one keeps its main thread.
   const found = await mainThreadOf(bb, caller).catch(() => null);
@@ -415,6 +445,7 @@ export async function runFeatureCommand(deps: Deps, command: FeatureCommand, ctx
       : shared ? `Its main thread is ${thread}, which leads the sub-threads working in this folder. Comments sent from the review go there.`
       : `Its main thread is ${thread}${to.threadId === main.id ? "" : ", as before"}. Comments sent from the review go there.`,
   ];
+  if (folder.headUnsure && folder.env.branchName === DETACHED) lines.push("This folder is on a detached HEAD, and BB listed only some of its branches, so a branch at HEAD may have been missed: the review is keyed by the folder. Check out the branch, or move its bookmark, to key it by the branch.");
   // A subagent in a worktree of its own shares its parent's thread, whose folder this reviews.
   const cwd = ctx.cwd?.replace(/\/+$/, "");
   if (cwd && cwd !== folder.env.path && !cwd.startsWith(`${folder.env.path.replace(/\/+$/, "")}/`)) {
@@ -434,9 +465,42 @@ export async function runFeatureCommand(deps: Deps, command: FeatureCommand, ctx
       : command.base ? `Its diff is against ${command.base}, which you chose. \`bb review --base ''\` goes back to the automatic base.`
       : `Its diff is against the automatic base again: ${shown}.`);
   }
+  lines.push(...await diffLines(deps, (await store.getReview(key))!, folder));
   if (changed) deps.changed(key);
   return { exitCode: failed ? 1 : 0, stdout: lines.join("\n") };
 }
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/**
+ * What `bb review` says of a folder's diff, so an agent can check its base: how many commits and files, against what and
+ * why; the base gone, if it is; and with an automatic base, the next one it could be against, and how to choose it.
+ */
+async function diffLines(deps: Deps, review: ReviewMeta, folder: Folder): Promise<string[]> {
+  const feature = review.feature;
+  if (!feature) return [];
+  const { bb, store } = deps;
+  const pr = review.kind === "pr";
+  const base = pr ? review.base ?? feature.baseRef : feature.baseRef;
+  const from = pr || feature.baseFrom === "pr" ? "PR" : feature.baseFrom ?? (feature.chosenBase ? "chosen" : "automatic");
+  // A PR's review shows the PR's diff: its commits and files as GitHub has them, not the folder's against a local base.
+  const [commits, patch] = await Promise.all([
+    pr ? prCommits(deps.gh.runGh, review).then((list) => list.length, () => null)
+      : commitsSince(bb, feature.environmentId, feature.mergeBaseRef ?? base).then((since) => since?.ahead ?? null),
+    store.patch(key(review)),
+  ]);
+  const files = changedFiles(patch).length;
+  const hidden = pr ? 0 : (await store.getSnapshotFiles(key(review), diffFilesHead(await store.patchHash(key(review)))))?.hidden.length ?? 0;
+  const lines = [`Diff: ${commits !== null ? `${plural(commits, "commit")}, ` : ""}${plural(files, "file")}${hidden ? ` (and ${hidden} kept out)` : ""} vs ${base} (${from})`];
+  if (!pr && feature.baseNotice) lines.push(feature.baseNotice);
+  if (from === "automatic") {
+    const candidates = await baseCandidates(bb, folder.env, { exclude: [folder.env.branchName, ...ownBranches(feature)], repo: feature.repo, gh: deps.gh.runGh }).catch(() => []);
+    const next = candidates.find((candidate) => candidate.ref !== base);
+    if (next) lines.push(`Next candidate: ${next.ref}, ${plural(next.ahead, "commit")} back. To diff against it: \`bb review --base ${next.ref}\`.`);
+  }
+  return lines;
+}
+const key = (review: ReviewMeta) => review.targetKey;
 
 /** What a feature review's page says about its folder. */
 export interface FeatureCheck {
@@ -631,7 +695,8 @@ export async function becomePr(deps: Deps, key: string, pr: { repo: string; numb
   if (notOwn(snapshot.pr.headRefName)) return asked ? "skipped" : pending({ number: pr.number, url: snapshot.pr.url, why: "branch", head: snapshot.pr.headRefName, at: Date.now() });
   // A branch used again may have an open PR from before the review: it's this work's only when the folder has its head.
   const opened = Date.parse(snapshot.pr.createdAt ?? "");
-  if (!clicked && opened < now.createdAt && !await folderHas(bb, now.feature.environmentId, snapshot.pr.headRefOid)) {
+  // Not a detached folder's: its head moves at each change, and its PR is the one from the branch at its HEAD, by name.
+  if (!clicked && !now.feature.detached && opened < now.createdAt && !await folderHas(bb, now.feature.environmentId, snapshot.pr.headRefOid)) {
     return pending({ number: pr.number, url: snapshot.pr.url, why: "older", at: Date.now() });
   }
   if (other?.status === "generating") await stopGuide(bb, store, prKey);
@@ -767,7 +832,7 @@ export async function checkFeature(deps: Deps, key: string): Promise<FeatureChec
   const base: FeatureCheck = { ...empty, hidden, flagged };
   if (feature.folderGone) return { ...base, state: "gone", message: "BB removed this folder." };
 
-  const [read, others, head] = await Promise.all([readFeatureRevisions(bb, feature), alsoActive(bb, review), folderHead(bb, feature.environmentId)]);
+  const [read, others, head] = await Promise.all([readFeatureRevisions(bb, feature, deps.gh.runGh), alsoActive(bb, review), folderHead(bb, feature.environmentId)]);
   const withOthers: FeatureCheck = { ...base, alsoActive: others };
   // A folder on no branch is on its detached HEAD.
   const pausedOn = read.outcome === "paused" ? read.branch ?? "HEAD" : read.outcome === "available" ? null : undefined;
@@ -775,8 +840,9 @@ export async function checkFeature(deps: Deps, key: string): Promise<FeatureChec
     if (await store.exclusive(async (tx) => { const now = featureOf(await tx.getReview(key)); return !!now && await markFolderGone(tx, now); })) deps.changed(key);
     return { ...base, state: "gone", message: read.message };
   }
-  // The branch the folder is on, or back on its own, as the list shows it; and on its own, its head.
-  const onHead = pausedOn === null && head && head !== feature.headSha ? { headSha: head } : {};
+  // The branch the folder is on, or back on its own, as the list shows it; and on its own, its head: not a detached
+  // folder's, whose head jj moves at each change, and which no rename check reads.
+  const onHead = pausedOn === null && !feature.detached && head && head !== feature.headSha ? { headSha: head } : {};
   if (pausedOn !== undefined && (feature.pausedOn ?? null) !== pausedOn || "headSha" in onHead) {
     const saved = await store.exclusive(async (tx) => {
       const now = featureOf(await tx.getReview(key));
@@ -792,7 +858,7 @@ export async function checkFeature(deps: Deps, key: string): Promise<FeatureChec
     // branch merged into the base and deleted isn't renamed), or which was its merge base, a branch with no commits of
     // its own, which can't have been merged, while the folder is still at it: a head read before commits made since may
     // be out of date. It follows, and says so.
-    if (read.branch && !other && !feature.workBranch && feature.headSha && await folderHasBranch(bb, feature.environmentId, feature.branch) === false
+    if (read.branch && !other && !feature.workBranch && !feature.detached && feature.headSha && await folderHasBranch(bb, feature.environmentId, feature.branch) === false
       && await folderHas(bb, feature.environmentId, feature.headSha)
       && (feature.headSha === feature.mergeBaseRef && head === feature.headSha || await folderHasSince(bb, feature.environmentId, feature.baseRef, feature.headSha))
       && await followBranch(deps, key, read.branch, true)) return checkFeature(deps, key);
@@ -893,7 +959,7 @@ export async function updateFeature(deps: Deps, key: string, why: "update" | "in
   if (!review || review.kind !== "ref") return { ok: false, error: "Only a local review of a folder updates this way. Use Update guide." };
   if (review.status === "generating") return { ok: false, error: "The guide writer is writing this review’s guide. Update once it’s done." };
   if (review.feature.folderGone) return { ok: false, error: "BB removed this folder, so there’s nothing to update from." };
-  const read = await readFeatureDiff(bb, review.feature, review.includeHidden ?? []);
+  const read = await readFeatureDiff(bb, review.feature, review.includeHidden ?? [], deps.gh.runGh);
   if (read.outcome === "gone") {
     if (await store.exclusive(async (tx) => { const now = featureOf(await tx.getReview(key)); return !!now && await markFolderGone(tx, now); })) deps.changed(key);
     return { ok: false, error: read.message };
@@ -959,11 +1025,11 @@ async function updatePr(deps: Deps, review: ReviewMeta & { feature: FeatureRevie
  * A feature review's diff read again for its guide (src/rereview.ts): the patch, and, in the block that rebuilds it,
  * what to keep with it. Null for a review that isn't of a folder.
  */
-export async function readForGuide(bb: BbPluginApi, review: ReviewMeta): Promise<{ patch: string; save: (tx: AsyncStore) => Promise<void> } | { error: string } | null> {
+export async function readForGuide(bb: BbPluginApi, review: ReviewMeta, gh?: ServeDeps["gh"]["runGh"]): Promise<{ patch: string; save: (tx: AsyncStore) => Promise<void> } | { error: string } | null> {
   const feature = featureOf(review)?.feature;
   if (!feature || review.kind !== "ref") return null;
   if (feature.folderGone) return { error: "BB removed this folder, so its guide can’t be written again." };
-  const read = await readFeatureDiff(bb, feature, review.includeHidden ?? []);
+  const read = await readFeatureDiff(bb, feature, review.includeHidden ?? [], gh);
   if (read.outcome === "paused") return { error: `The folder is on ${read.branch ?? "no branch"} now, so this review waits until it’s back on ${feature.branch}.` };
   if (read.outcome !== "available") return { error: read.message };
   return {
@@ -971,7 +1037,7 @@ export async function readForGuide(bb: BbPluginApi, review: ReviewMeta): Promise
     save: async (tx) => {
       const now = featureOf(await tx.getReview(review.targetKey));
       if (!now) return;
-      await tx.setLifecycle(review.targetKey, { feature: { ...now.feature, baseRef: read.base, mergeBaseRef: read.mergeBaseRef, pausedOn: null, changedFiles: null } });
+      await tx.setLifecycle(review.targetKey, { feature: { ...now.feature, ...readBase(read), pausedOn: null, changedFiles: null } });
       await tx.saveSnapshotFiles(review.targetKey, diffFilesHead(await tx.patchHash(review.targetKey)), { revisions: read.revisions, hidden: read.hidden });
     },
   };
@@ -1019,7 +1085,7 @@ export function register(deps: ServeDeps) {
       if (!feature || feature.folderGone) return { candidates: [] };
       const env = await bb.sdk.environments.get({ environmentId: feature.environmentId }).catch(() => null);
       if (!env) return { candidates: [] };
-      return { candidates: await baseCandidates(bb, env, { exclude: [env.branchName, feature.branch, feature.workBranch] }) };
+      return { candidates: await baseCandidates(bb, env, { exclude: [env.branchName, ...ownBranches(feature)], repo: feature.repo, gh: deps.gh.runGh }) };
     },
     async setFeatureBase({ targetKey, base }) {
       return setFeatureBase(deps, targetKey, base);
@@ -1051,7 +1117,7 @@ export function register(deps: ServeDeps) {
     async followFolderBranch({ targetKey }) {
       const review = featureOf(await store.getReview(targetKey));
       if (!review) return { ok: false, error: "This review isn’t of a folder." };
-      const folder = await folderOf(bb, review.feature.environmentId);
+      const folder = await folderOf(bb, review.feature.environmentId, review.feature.branch);
       if ("error" in folder) return { ok: false, error: folder.error };
       if (folder.env.branchName === review.feature.branch) return { ok: true };
       return await followBranch(deps, targetKey, folder.env.branchName, false) ? { ok: true }
@@ -1125,7 +1191,7 @@ export function register(deps: ServeDeps) {
     async reviewFolderBranch({ targetKey }) {
       const review = featureOf(await store.getReview(targetKey));
       if (!review) return { ok: false, error: "This review isn’t of a folder." };
-      const folder = await folderOf(bb, review.feature.environmentId);
+      const folder = await folderOf(bb, review.feature.environmentId, review.feature.branch);
       if ("error" in folder) return { ok: false, error: folder.error };
       let main: Thread | null;
       try {

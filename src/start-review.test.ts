@@ -436,3 +436,30 @@ describe("a guide writer picked as a review's guide is built", () => {
     expect(await harness.behavior.callRpc("getAgentDefaults", null)).toMatchObject({ defaults: { providerId: "codex", model: "gpt-6" } });
   });
 });
+
+const projects = [
+  { id: "proj_personal", kind: "personal", gitRemoteUrl: null, sources: [] },
+  // Two projects name the repo: the one with a checkout wins, then the lowest id.
+  { id: "proj_a", kind: "standard", gitRemoteUrl: "git@github.com:acme/web.git", sources: [] },
+  { id: "proj_web", kind: "standard", gitRemoteUrl: "https://github.com/Acme/Web", sources: [{ hostId: "host_max", path: "/src/web", isDefault: true }] },
+  { id: "proj_web2", kind: "standard", gitRemoteUrl: "https://github.com/acme/web.git", sources: [{ hostId: "host_max", path: "/src/web2", isDefault: true }] },
+];
+
+test("a PR's review opened from another project belongs to its repo's project; an existing one moves there when started again", async () => {
+  const { bb } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { projects: { list: async () => projects }, threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {} } } });
+  const store = testStore(bb);
+  expect(await createPrReview({ bb, store, gh }, { input: "https://github.com/acme/web/pull/7", projectId: "proj_personal" })).toMatchObject({ ok: true });
+  expect((await store.getReview(key))?.projectId).toBe("proj_web");
+  // One from before, still in the caller's project, that opens as it is.
+  await store.setStatus(key, "ready");
+  await store.saveReview({ ...(await store.getReview(key))!, projectId: "proj_personal" });
+  await createPrReview({ bb, store, gh }, { input: "https://github.com/acme/web/pull/7", projectId: "proj_personal" });
+  expect((await store.getReview(key))?.projectId).toBe("proj_web");
+});
+
+test("a PR's review of a repo no project names stays in the caller's project", async () => {
+  const { bb } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { projects: { list: async () => projects.slice(0, 1) }, threads: { spawn: async () => ({ id: "th_1" }), wait: async () => {}, archive: async () => {}, stop: async () => {} } } });
+  const store = testStore(bb);
+  await createPrReview({ bb, store, gh }, { input: "https://github.com/acme/web/pull/7", projectId: "proj_personal" });
+  expect((await store.getReview(key))?.projectId).toBe("proj_personal");
+});

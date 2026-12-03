@@ -7,7 +7,7 @@ import { runGh } from "./gh";
 import { assistantPreferencesPrompt, automaticReviewPrompt, nitPolicy, nitpickRule, spawnExecution, type AgentExecution, type ReviewPreferences } from "./preferences";
 import { mayRunChecks, mayRunUnattended, skipWhy } from "../lib/trust";
 import { agentPlacement, machineStatus, machineUnavailable } from "./machines";
-import { identityIn, placeFacts } from "./review-places";
+import { identityIn, placeFacts, settleProject } from "./review-places";
 import { homeShort, localIdOf, titleText, type ReviewIdentity } from "../lib/review-identity";
 import { spawningFor } from "./thread-review";
 import { recordFormerWorker } from "./former-workers";
@@ -190,6 +190,8 @@ export async function startConversation(bb: BbPluginApi, store: AsyncStore, args
   for (let pending = starting(bb, args.targetKey); pending; pending = starting(bb, args.targetKey)) await pending.catch(() => {});
   // Registered before anything awaits, so a caller that comes meanwhile waits for this one.
   const run = (async () => {
+    // The review agent starts in the PR's repo's project.
+    await settleProject(bb, store, args.targetKey);
     const projectId = await store.exclusive(async (tx) => {
       const review = await tx.getReview(args.targetKey);
       if (!review?.projectId) throw new Error("This review has no associated project; re-run `bb review` inside a project.");

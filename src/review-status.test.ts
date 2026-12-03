@@ -77,7 +77,7 @@ const cli = (harness: Harness, threadId: string | undefined, ...argv: string[]) 
 /** A local review of /repo, main...feature, whose main thread is `coder`, with three comments. */
 async function local(store: AsyncStore, key = "ref-1") {
   await store.saveReview({ targetKey: key, kind: "ref", gitRef: "main...feature", status: "ready", createdAt: 1_000, projectId: "p1", cwd: "/repo" });
-  await store.setLifecycle(key, { sourceThreadId: "coder" });
+  await store.setLifecycle(key, { mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder" });
   await store.savePatch(key, PATCH);
   for (const at of AT) await store.upsertDraftComment(key, { ...at, body: `Fix line ${at.line}.` });
 }
@@ -85,7 +85,7 @@ async function local(store: AsyncStore, key = "ref-1") {
 /** acme/web#12, yours unless `ownPr` is false, sent to `coder`, with three comments. */
 async function pr(store: AsyncStore, over: Record<string, unknown> = {}) {
   await store.saveReview({ targetKey: "pr-1", kind: "pr", repo: "acme/web", number: 12, url: "https://github.com/acme/web/pull/12", title: "Retry uploads", author: "alice", head: "retry-uploads", headSha: "abc1234def5678", status: "ready", createdAt: 1_000, projectId: "p1" });
-  await store.setLifecycle("pr-1", { ownPr: true, sourceThreadId: "coder", sourceThreadAt: 1, latestHeadSha: "abc1234def5678", watchingSince: 1, ...over });
+  await store.setLifecycle("pr-1", { ownPr: true, mainThread: { threadId: "coder", environmentId: null, origin: "adopted", since: 1 }, sourceThreadId: "coder", sourceThreadAt: 1, latestHeadSha: "abc1234def5678", watchingSince: 1, ...over });
   await store.savePatch("pr-1", PATCH);
   for (const at of AT) await store.upsertDraftComment("pr-1", { ...at, body: `Fix line ${at.line}.` });
 }

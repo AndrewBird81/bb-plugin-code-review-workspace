@@ -10,7 +10,9 @@ export const LIST_USAGE = [
   "",
   "Lists your reviews in this bb as All reviews orders them: Needs review first, as it's ordered, then Waiting on author, Reviewed, and Archive, each latest first.",
   "  --json  each review's key, id, title, the name you gave it, whose turn, status, and its agent's thread",
-  "          (agentThreadId, for bb thread tell; null with no agent yet: use bb review ask) as JSON",
+  "          (agentThreadId, for bb thread tell; null with no agent yet: use bb review ask), and its main thread,",
+  "          the thread its comments go to (mainThreadId; null for none: bb review thread set), and when it was pinned",
+  "          (pinnedAt; null when it isn't: bb review pin), as JSON. A pinned review's line ends \"· pinned\".",
 ].join("\n");
 
 /** The refusal a review's own agent gets for `bb review list`, as it may work only on its own review. */
@@ -34,6 +36,8 @@ export function runListCommand(reviews: ReviewItem[], argv: string[], agents: Re
   groups.needs.sort(needsOrder);
   for (const group of ["waiting", "reviewed", "archive"] as const) groups[group].sort((a, b) => (lastActivity(b) ?? 0) - (lastActivity(a) ?? 0));
   // Each stack's reviews together, bottom first, where its first one is in the section.
+  const mains = new Map(reviews.map((review) => [review.targetKey, review.mainThread?.threadId ?? null]));
+  const pins = new Map(reviews.map((review) => [review.targetKey, review.pinnedAt ?? null]));
   const rows = (Object.keys(groups) as TurnGroup[]).flatMap((group) => withStacks(groups[group]).flat().map((review) => ({
     key: review.targetKey,
     // api#4512, or api:branch for local work, as the review's window title leads with it.
@@ -47,8 +51,8 @@ export function runListCommand(reviews: ReviewItem[], argv: string[], agents: Re
     status: review.status === "error" && review.guideError?.text === GUIDE_STOPPED ? "guide stopped" : STATUS[review.status ?? ""] ?? review.status ?? "",
     ...(review.url ? { url: review.url } : {}),
   })));
-  if (json) return { exitCode: 0, stdout: JSON.stringify({ reviews: rows.map((row) => ({ ...row, agentThreadId: agents.get(row.key) ?? null })) }, null, 2) };
+  if (json) return { exitCode: 0, stdout: JSON.stringify({ reviews: rows.map((row) => ({ ...row, agentThreadId: agents.get(row.key) ?? null, mainThreadId: mains.get(row.key) ?? null, pinnedAt: pins.get(row.key) ?? null })) }, null, 2) };
   if (!rows.length) return { exitCode: 0, stdout: "No reviews yet. Start one with `bb review <pr-url | git-ref>`." };
   // A PR's title is its author's words, quoted so an agent reads it as data, whatever it says; the name too.
-  return { exitCode: 0, stdout: rows.map((row) => `${row.id}  ${row.key}  ${JSON.stringify(row.title)}${row.name ? ` named ${JSON.stringify(row.name)}` : ""} · ${row.whoseTurn} (${row.turn}) · ${row.status}`).join("\n") };
+  return { exitCode: 0, stdout: rows.map((row) => `${row.id}  ${row.key}  ${JSON.stringify(row.title)}${row.name ? ` named ${JSON.stringify(row.name)}` : ""} · ${row.whoseTurn} (${row.turn}) · ${row.status}${pins.get(row.key) ? " · pinned" : ""}`).join("\n") };
 }

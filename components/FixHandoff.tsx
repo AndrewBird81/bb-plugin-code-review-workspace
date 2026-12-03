@@ -135,9 +135,9 @@ export function FixHandoff({ targetKey, comments, revision }: { targetKey: strin
   const target = warned?.offers.includes("unarchive") ? <>to {name} once it’s unarchived, or to a fresh thread {warned.freshWhere}</>
     : warned?.offers.includes("fresh") ? <>to a fresh thread it starts {warned.freshWhere}</>
     : <>to {name}{waits}</>;
-  return <section aria-label={to ? "Send to the main thread" : "Fix in a new thread"} className="space-y-2">
+  return <section aria-label={to || sendOn ? "Send to the main thread" : "Fix in a new thread"} className="space-y-2">
     {/* A part of Finish, as Open a PR after it is. */}
-    <h3 aria-hidden className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">{to ? "Main thread" : "Fix in a new thread"}</h3>
+    <h3 aria-hidden className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">{to || sendOn ? "Main thread" : "Fix in a new thread"}</h3>
     {/* Watch shows the thread beside the review; a phone, where BB's panel covers it, has the thread's page only. */}
     {told && <p role="status" className="min-w-0 text-xs text-muted-foreground">{told.note} · {layout.mode === "tablet" && <><button type="button" className={LINK} onClick={() => panel.open("main")}>Watch</button> · </>}<button type="button" className={LINK} onClick={() => navigate.toThread(told.threadId)}>Main thread<span aria-hidden> ↗</span></button></p>}
     {started && <p role="status" className="text-xs text-muted-foreground">Started a thread: <button type="button" className={LINK} onClick={() => navigate.toThread(started.threadId)}>{started.title}<span aria-hidden> ↗</span></button>{started.keptLocal ? `.${keptLocalNote(started.keptLocal, sendOn)}` : ""}</p>}
@@ -191,6 +191,13 @@ export function FixHandoff({ targetKey, comments, revision }: { targetKey: strin
       {/* With no Submit, on a local review, Send is the step before any other: before Push. */}
       <Button variant={isLocal ? "default" : "outline"} size="sm" className={`max-w-full ${TOUCH_CONTROL}`} onClick={() => choose("send")}><Icon name="Send" className="size-4" aria-hidden />Send {open.length} to main thread</Button>
       <span className="text-xs text-muted-foreground">or <button type="button" className={LINK} onClick={() => choose("fix")}>Fix in a new thread</button></span>
+    </div> : sendOn ? <div className="space-y-1">
+      {/* No main thread yet: Send opens the picker, in the Main thread tab, rather than send anywhere unchosen. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Button variant={isLocal ? "default" : "outline"} size="sm" className={`max-w-full ${TOUCH_CONTROL}`} onClick={() => { askChangeThread(targetKey); panel.open("main"); }}><Icon name="Send" className="size-4" aria-hidden />Send {open.length} to main thread…</Button>
+        <span className="text-xs text-muted-foreground">or <button type="button" className={LINK} onClick={() => choose("fix")}>Fix in a new thread</button></span>
+      </div>
+      <p className="text-xs text-muted-foreground">No main thread yet: choose the thread working on this, or start one.</p>
     </div> : <Button variant="outline" size="sm" className={TOUCH_CONTROL} onClick={() => choose("fix")}><Icon name="Code" className="size-4" aria-hidden />Fix in a new thread</Button>)}
     {/* Which thread that is, and where: the review and its main thread can share a name. */}
     {to && !picking && <p className="text-xs text-muted-foreground">

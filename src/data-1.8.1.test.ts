@@ -59,6 +59,8 @@ test("every Store read of reviews 1.8.1 wrote gives what 1.8.1's gave, but the n
   // 1.15.0's automatic review, which follows the default the fixture kept, and Skip nitpicks at its default.
   read181.global.getPreferences.preferences.automaticReview = defaultPreferences.automaticReview;
   read181.global.getPreferences.preferences.skipNitpicks = defaultPreferences.skipNitpicks;
+  // 1.18.0's Implementation agent, at its default: the project's.
+  read181.global.getPreferences.preferences.implementationAgent = null;
   expect(reads).toEqual(read181);
 });
 

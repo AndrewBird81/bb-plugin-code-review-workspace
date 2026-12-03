@@ -22,6 +22,7 @@ import { cn } from "../../lib/utils";
 import { NOT_PUSHED_PAGE, useFill, useWorkspace } from "../../lib/workspace-context";
 import { useDraft } from "../DraftProvider";
 import { FixHandoff, LINK } from "../FixHandoff";
+import { askChangeThread } from "../../lib/main-thread";
 import { isOpen } from "../SendNow";
 import { ReviewerNotes } from "../ReviewerNotes";
 import { SummaryCard } from "../SummaryCard";
@@ -129,7 +130,8 @@ export function FinishView({ shown, revision }: {
             {isPr && <BeforeYouApprove />}
             {isPr ? <GoesToGitHub items={items} replyDrafts={items.filter((item) => item.kind === "thread" && item.replyDraft).length} onList={openList} />
               : <Part title="Stays in BB"><p className="text-sm text-muted-foreground">{d.hint}</p>{notes.show && <PrivateNotes targetKey={targetKey} />}</Part>}
-            {(d.isLocal || d.ownPr || api.mainThread) && <FixHandoff targetKey={targetKey} comments={d.sortedComments} revision={revision} />}
+            {/* While Send to thread is on, any review: with no main thread, its region offers the picker. */}
+            {(d.isLocal || d.ownPr || api.mainThread || api.sendToThread) && <FixHandoff targetKey={targetKey} comments={d.sortedComments} revision={revision} />}
             <Push plan={plan} />
             {d.isLocal && <OpenPr plan={plan} />}
             <AgentActivity />
@@ -191,7 +193,8 @@ function Push({ plan }: { plan: PushPlan | null | undefined }) {
   const lead = d.isLocal ? "default" : fill;
   const [busy, setBusy] = useState<"push" | "anyway" | "update" | "dismiss" | "retry" | null>(null);
   // What went wrong, or that there was nothing to push.
-  const [said, setSaid] = useState<{ text: string; error: boolean } | null>(null);
+  // noThread: there's no main thread to commit, so it offers the picker.
+  const [said, setSaid] = useState<{ text: string; error: boolean; noThread?: boolean } | null>(null);
   const draft = usePrDraftWaiting(review);
   // A local review's folder, or on your PR, the thread fixing it, a fixer's or the folder it became a PR from.
   const target = pushTarget(review);
@@ -205,13 +208,13 @@ function Push({ plan }: { plan: PushPlan | null | undefined }) {
   const draftFailed = run?.state === "pushed" && run.thenOpenPr === "failed" && review.kind === "ref" && !!plan && !plan.pr;
   // Comments Send hasn't taken yet: Push warns, and leaves the filled button to Send.
   const unsent = d.sortedComments.filter(isOpen).length;
-  async function act(what: NonNullable<typeof busy>, call: () => Promise<{ ok: boolean; error?: string; note?: string }>, done?: string) {
+  async function act(what: NonNullable<typeof busy>, call: () => Promise<{ ok: boolean; error?: string; note?: string; noThread?: boolean }>, done?: string) {
     if (busy) return;
     setBusy(what);
     setSaid(null);
     try {
       const result = await call();
-      if (!result.ok) setSaid({ text: result.error ?? "Something went wrong. Try again.", error: true });
+      if (!result.ok) setSaid({ text: result.error ?? "Something went wrong. Try again.", error: true, ...result.noThread ? { noThread: true } : {} });
       else if (result.note) setSaid({ text: result.note, error: false });
       else if (done) toast.success(done);
       await reload();
@@ -290,7 +293,8 @@ function Push({ plan }: { plan: PushPlan | null | undefined }) {
         <span className="text-xs text-muted-foreground">or <button type="button" className={LINK} aria-disabled={!!busy || undefined} onClick={() => void push()}>Push only</button></span>
       </div> : (!draftFailed && !draft || plan?.toPush) && pushButton("Push")}
     </>}
-    {said?.error && <p role="alert" className="flex gap-1.5 text-xs text-destructive-text"><Icon name="AlertCircle" className="mt-0.5 size-3.5 shrink-0" aria-hidden />{said.text}</p>}
+    {said?.error && <div role="alert" className="space-y-1.5 text-xs text-destructive-text"><p className="flex gap-1.5"><Icon name="AlertCircle" className="mt-0.5 size-3.5 shrink-0" aria-hidden />{said.text}</p>
+      {said.noThread && <Button size="sm" variant="outline" className={cn("text-foreground", TOUCH_CONTROL)} onClick={() => { askChangeThread(targetKey); panel.open("main"); }}>Choose main thread</Button>}</div>}
     {said && !said.error && <p role="status" className="flex gap-1.5 text-xs text-muted-foreground"><Icon name="Info" className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span><Marked text={said.text} /></span></p>}
   </Part>;
 }

@@ -8,6 +8,7 @@ import { rebuildReview, upToDate } from "./rereview";
 import type { AsyncStore } from "./store-queue";
 import type { AgentChoice } from "./agent";
 import { machineUnavailable } from "./machines";
+import { repoProject } from "./review-places";
 
 interface Deps {
   bb: BbPluginApi;
@@ -53,6 +54,8 @@ export async function createPrReview(
     return { ok: false, error: error instanceof Error ? error.message : "Couldn't load the PR." };
   }
   const { pr, patch } = snapshot;
+  // A PR's review belongs to its repo's project, wherever it was opened from; none: the caller's.
+  const projectId = (await repoProject(deps.bb, target.repo))?.id ?? args.projectId;
 
   const now = Date.now();
   // Open pages hear of a review started, rebuilding, or back from Archive at once, not when its guide is done.
@@ -71,6 +74,7 @@ export async function createPrReview(
       // A review already building, or showing this diff, just opens.
       if (existing && (existing.status === "generating" || await upToDate(tx, existing, pr.headRefOid, patch))) {
         if (existing.userArchivedAt) await tx.setLifecycle(key, { userArchivedAt: null });
+        if (existing.projectId !== projectId) await tx.saveReview({ ...existing, projectId });
         return { key, told: !!existing.userArchivedAt };
       }
       const meta: ReviewMeta & { projectId: string } = {
@@ -85,7 +89,7 @@ export async function createPrReview(
         url: pr.url,
         gitRef: `${pr.baseRefName}...${pr.headRefName}`,
         headSha: pr.headRefOid,
-        projectId: args.projectId,
+        projectId,
         status: "generating",
         // Starting it again keeps when the review was created.
         createdAt: existing?.createdAt ?? now,
@@ -105,7 +109,7 @@ export async function createPrReview(
       // Starting a PR again brings it back into discovery after a delete.
       await tx.unignoreDiscovery(key);
       // The panel refetches on the realtime signal.
-      run = await beginGuide(deps.bb, tx, deps.store, key, args.projectId);
+      run = await beginGuide(deps.bb, tx, deps.store, key, projectId);
       return { key, told: true };
     });
   } finally {
