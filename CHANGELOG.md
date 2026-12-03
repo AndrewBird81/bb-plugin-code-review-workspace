@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Big PRs' guides:** the guide writer read a big diff in pages of up to 80 KB, more than Claude Code keeps in a tool result, so Claude Code saved each page to a file for the writer to read back, and a shell command to read one waited, in the hidden writer, for an approval no one saw, until the guide timed out. Pages are now at most 40 KB; a file longer than a page goes on, cut at a line, on the next page, which names it.
+- **Hidden guide writer:** an approval it asks for is declined, and it goes on with Code Review Workspace's tools; a question or anything else it asks fails the guide at once, saying what it asked, instead of after its timeout.
+
 ## 1.18.2 — 2026-12-03
 
 - **A fixer on a PR from the same repo starts from `origin/<head branch>`, not the head commit:** BB fetches that branch before it makes the worktree, so a head pushed since the machine's clone last fetched no longer fails with `fatal: invalid reference: <sha>`. A PR from a fork still starts at the head commit, with the `git fetch origin pull/<n>/head` hint when it's missing.
