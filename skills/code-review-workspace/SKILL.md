@@ -1,6 +1,6 @@
 ---
 name: code-review-workspace
-description: Start a review of a GitHub PR or a local git diff in Code Review Workspace with `bb review`, list reviews, pin or unpin them in BB's thread list (`bb review pin`, as `bb thread pin` for threads), leave local draft comments and a summary for the reviewer, relay the reviewer's asks to a review's agent, and line approvals up for the reviewer's click. Never posts to GitHub itself.
+description: Start a review of a GitHub PR or a local git diff in Code Review Workspace with `bb review`, list reviews, pin or unpin them in BB's thread list (`bb review pin`, as `bb thread pin` for threads), move them between its sections (`bb review move`), leave local draft comments and a summary for the reviewer, relay the reviewer's asks to a review's agent, and line approvals up for the reviewer's click. Never posts to GitHub itself.
 ---
 
 # Code Review Workspace from a thread
@@ -143,8 +143,9 @@ bb review list [--json]
 Every review in this BB, Needs review first, with its key, title, whose turn it is, and whether
 its guide is ready. A review the reviewer renamed adds `named "…"`, the name they may call it by.
 `--json` prints the same as JSON, the name as `name`, the review agent's thread as
-`agentThreadId` (null while the review has none), its main thread as `mainThreadId` (null for none), and
-`pinnedAt` (null when it isn't pinned). A pinned review's line ends `· pinned`.
+`agentThreadId` (null while the review has none), its main thread as `mainThreadId` (null for none),
+`pinnedAt` (null when it isn't pinned), and `sectionId` (null when it's in no section). A pinned review's line ends
+`· pinned`; one in a section or Threads, `· in <section>`.
 
 ## Pin reviews
 
@@ -162,6 +163,20 @@ bb review unpin <review> [--json]
   with `bb review <review>`; a merged or closed PR's stays out.
 - `--json` prints `{ok, review, id, pinnedAt, alreadyPinned}` (`alreadyUnpinned` for unpin), or
   `{ok: false, error: {code, message}}`.
+
+## Move reviews between sections
+
+```sh
+bb review move <review> <section-id | section-name | threads> [--json]
+bb review move <review> --clear [--json]
+```
+
+- As the review's **Move to section ›**: into one of BB's thread-list sections, by its id or exact name, or `threads`
+  for Threads. `--clear` puts it back where it goes by itself. Either one unpins a pinned review.
+- A review in Archive can't be moved.
+- An unknown section lists the sections there are; two sections by that name need one's id.
+- BB's list shows sections only when it isn't organized by project or machine.
+- `--json` prints `{ok, review, id, sectionId, alreadyThere}`, or `{ok: false, error: {code, message}}`.
 
 ## Draft comments
 

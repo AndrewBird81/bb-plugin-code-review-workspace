@@ -35,6 +35,7 @@ const usage = (list: boolean) => [
   "       bb review summary <review> [--body <text>] …        (see bb review summary --help)",
   ...list ? ["       bb review list [--json]                             (see bb review list --help)"] : [],
   "       bb review pin|unpin <review> [--json]               (see bb review pin --help)",
+  "       bb review move <review> <section>|--clear [--json]  (see bb review move --help)",
   "       bb review thread <review> [set | new | detach] …    (see bb review thread --help)",
   "       bb review update <review> [--notify]                (see bb review update --help)",
   "       bb review result <review> [<pass-id>] [--json]      (see bb review result --help)",

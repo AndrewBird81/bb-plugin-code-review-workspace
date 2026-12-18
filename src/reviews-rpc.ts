@@ -46,6 +46,18 @@ export const PIN_USAGE = [
   "  --json  {ok, review, id, pinnedAt, alreadyPinned} (unpin: alreadyUnpinned); an error is {ok: false, error: {code, message}}",
 ].join("\n");
 
+export const MOVE_USAGE = [
+  "usage: bb review move <review> <section-id | section-name | threads> [--json]",
+  "       bb review move <review> --clear [--json]",
+  "",
+  "Moves a review into one of BB's thread-list sections, by its id or exact name, or into Threads, as Move to section ›",
+  "does. --clear takes it out of its section, back to its default group. Either one unpins a pinned review, as BB does a thread.",
+  "A review is its key, its id (web#12, api:feat), or its PR's link or owner/repo#n: bb review list shows them, and",
+  "which section each is in (sectionId). A review in Archive can't be moved. BB's list shows sections only when it",
+  "isn't organized by project or machine.",
+  "  --json  {ok, review, id, sectionId, alreadyThere}; an error is {ok: false, error: {code, message}}",
+].join("\n");
+
 export function register(deps: ServeDeps) {
   const { bb, store, notifications, sync, changed, reviewOwners } = deps;
   // Reviews leave the server with whose turn they are, how far your feedback got, and their place in a stack.
@@ -406,14 +418,74 @@ export function register(deps: ServeDeps) {
     return { exitCode: 0, stdout: `Review ${done.id} (${key}) ${done.already ? `was already ${verb}ned` : `${verb}ned`}.${hidden}` };
   }
 
+  /** bb review move, as Move to section ›: into a BB section or Threads, out of Pinned; --clear puts it back where it goes by itself. */
+  async function setSection(args: string[], ctx: PluginCliContext, ownReview: string | undefined): Promise<PluginCliResult> {
+    if (args.includes("--help") || args.includes("-h")) return { exitCode: 0, stdout: MOVE_USAGE };
+    const json = args.includes("--json");
+    const clear = args.includes("--clear");
+    const rest = args.filter((arg) => arg !== "--json" && arg !== "--clear");
+    const fail = (code: string, message: string, exitCode = 1): PluginCliResult => json
+      ? { exitCode, stdout: JSON.stringify({ ok: false, error: { code, message } }) }
+      : { exitCode, stderr: message };
+    if (rest.length !== (clear ? 1 : 2) || rest.some((arg) => arg.startsWith("-"))) {
+      return fail("usage", json ? "Give one review and one section, or --clear: bb review move <review> <section-id | section-name | threads> | --clear [--json]" : `Give one review and one section, or --clear.\n${MOVE_USAGE}`, 2);
+    }
+    const denied = await refusedFromAgents(deps, ownReview, ctx.threadId, "A review's own agent can't move reviews.");
+    if (denied) return fail("refused", denied.stderr, denied.exitCode);
+    const [given, target] = rest as [string, string | undefined];
+    let sectionId: string | null = null;
+    let sectionName = "its own place";
+    if (target === "threads") [sectionId, sectionName] = ["threads", "Threads"];
+    else if (target !== undefined) {
+      let sections: Awaited<ReturnType<typeof bb.sdk.threadSections.list>>;
+      try { sections = await bb.sdk.threadSections.list(); }
+      catch (error) { return fail("unavailable", `Couldn't read BB's sections: ${String(error)}`); }
+      const byId = sections.find((section) => section.id === target);
+      const byName = byId ? [byId] : sections.filter((section) => section.name === target);
+      const known = [...sections.map((section) => `${JSON.stringify(section.name)} (${section.id})`), "threads"].join(", ");
+      if (!byName.length) return fail("not_found", `No section ${target}. Sections: ${known}.`);
+      if (byName.length > 1) return fail("ambiguous", `${byName.length} sections are named ${JSON.stringify(target)}: give one's id: ${byName.map((section) => section.id).join(", ")}.`);
+      [sectionId, sectionName] = [byName[0]!.id, byName[0]!.name];
+    }
+    const facts = await placeFacts(bb, await store.listReviews());
+    const named = await reviewNamed(store, bb, given, facts);
+    if (!named) return fail("not_found", `No review ${given}. Run \`bb review list\` for their ids, or start one with \`bb review <pr-url | git-ref>\`.`);
+    if ("ambiguous" in named) return fail("ambiguous", named.ambiguous);
+    const key = named.targetKey;
+    const done = await store.exclusive(async (tx) => {
+      const review = await tx.getReview(key);
+      if (!review) return { gone: true as const };
+      // As Move to section › in a review's menu: not for a review in Archive, which BB's list doesn't show.
+      const turn = await sync.turnOf(review, undefined, turnOptions((await tx.getPreferences()).preferences));
+      if (turn.group === "archive") return { archived: turn.reason === "archived", label: turn.label, review };
+      const already = (review.sectionId ?? null) === sectionId && !review.pinnedAt;
+      if (!already) await tx.setLifecycle(key, { sectionId, pinnedAt: null });
+      return { already, review, id: identityIn(facts, await tx.listReviews(), review).id };
+    });
+    if ("gone" in done) return fail("not_found", `No review ${given}: it was deleted.`);
+    if ("archived" in done) {
+      const id = identityIn(facts, await store.listReviews(), done.review).id;
+      return fail("archived", done.archived
+        ? `Review ${id} (${key}) is archived. Bring it back with \`bb review ${key}\`, then move it.`
+        : `Review ${id} (${key}) is in Archive (${done.label}), so it can't be moved.`);
+    }
+    if (!done.already) changed(key);
+    if (json) return { exitCode: 0, stdout: JSON.stringify({ ok: true, review: key, id: done.id, sectionId, alreadyThere: done.already }) };
+    return { exitCode: 0, stdout: `Review ${done.id} (${key}) ${done.already ? "was already in" : "moved to"} ${sectionName}.` };
+  }
+
   const commands = {
     pin: (args, ctx, ownReview) => setPin(true, args, ctx, ownReview),
+    move: (args, ctx, ownReview) => setSection(args, ctx, ownReview),
     unpin: (args, ctx, ownReview) => setPin(false, args, ctx, ownReview),
     async list(args, ctx, ownReview) {
       if (!(await store.getPreferences()).preferences.knobs.reviewCommandInThreads) return runReviewCommand(deps, ["list", ...args], ctx, ownReview);
       if (ownReview !== undefined) return { exitCode: 2, stderr: NOT_LISTED };
       const agents = new Map((await store.listAssistantThreads()).map(({ targetKey, threadId }) => [targetKey, threadId]));
-      return runListCommand(await listed(), args, agents);
+      // Section names for the list's "· in <section>", read only when a review is in a BB section; if reading them fails, the list shows section ids.
+      const reviews = await listed();
+      const sections = reviews.some((review) => review.sectionId && review.sectionId !== "threads") ? await (async () => bb.sdk.threadSections.list())().catch(() => []) : [];
+      return runListCommand(reviews, args, agents, new Map(sections.map((section) => [section.id, section.name])));
     },
   } satisfies Subcommands;
   return { handlers, commands };

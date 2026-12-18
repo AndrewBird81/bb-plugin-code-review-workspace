@@ -246,6 +246,11 @@ test("the plugin registers the same RPC methods, tools, CLI subcommands, listene
           "usage": "bb review unpin <review> [--json]",
         },
         {
+          "name": "move",
+          "summary": "Move a review into a BB thread-list section, or Threads, as Move to section does; --clear puts it back",
+          "usage": "bb review move <review> <section-id | section-name | threads> | --clear [--json]",
+        },
+        {
           "name": "ask",
           "summary": "Send a message to a review's agent, relayed from this thread, starting the agent if needed",
           "usage": "bb review ask <review> <text>",
