@@ -143,9 +143,9 @@ bb review list [--json]
 Every review in this BB, Needs review first, with its key, title, whose turn it is, and whether
 its guide is ready. A review the reviewer renamed adds `named "…"`, the name they may call it by.
 `--json` prints the same as JSON, the name as `name`, the review agent's thread as
-`agentThreadId` (null while the review has none), its main thread as `mainThreadId` (null for none), and
+`agentThreadId` (null while the review has none), its main thread as `mainThreadId` (null for none),
 `pinnedAt` (null when it isn't pinned), and `sectionId` (null when it's in no section). A pinned review's line ends
-`· pinned`; one in a section, `· in <section>`.
+`· pinned`; one in a section or Threads, `· in <section>`.
 
 ## Pin reviews
 
@@ -172,8 +172,8 @@ bb review move <review> --clear [--json]
 ```
 
 - As the review's **Move to section ›**: into one of BB's thread-list sections, by its id or exact name, or `threads`
-  for Threads. `--clear` puts it back where it goes by itself.
-- Moving a pinned review unpins it, as BB does a thread. A review in Archive can't be moved.
+  for Threads. `--clear` puts it back where it goes by itself. Either one unpins a pinned review.
+- A review in Archive can't be moved.
 - An unknown section lists the sections there are; two sections by that name need one's id.
 - BB's list shows sections only when it isn't organized by project or machine.
 - `--json` prints `{ok, review, id, sectionId, alreadyThere}`, or `{ok: false, error: {code, message}}`.

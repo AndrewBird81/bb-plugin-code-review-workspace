@@ -11,9 +11,9 @@ async function setup() {
   const answering = new Set<string>();
   // BB's thread list: unarchived threads unless archived is asked for, one page at a time.
   const listed: ListedThread[] = [];
-  // BB's thread-list sections.
-  const sections: { id: string; name: string }[] = [];
-  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { threadSections: { list: async () => sections.map((section) => ({ ...section, createdAt: 1, updatedAt: 1 })) }, threads: {
+  // BB's thread-list sections; `down` fails reading them.
+  const sections: { id: string; name: string }[] & { down?: boolean } = [];
+  const { bb, harness } = createFakePluginHost({ pluginId: "code-review-workspace", sdk: { threadSections: { list: async () => { if (sections.down) throw new Error("BB unreachable"); return sections.map((section) => ({ ...section, createdAt: 1, updatedAt: 1 })); } }, threads: {
     stop: async () => ({}), delete: async () => ({ ok: true }),
     list: async ({ archived = false, originPluginId, limit = 50, offset = 0 }: ListArgs = {}) => listed
       .filter((thread) => (thread.archivedAt !== null) === archived && (!originPluginId || thread.originPluginId === originPluginId))
@@ -106,20 +106,28 @@ test("bb review move acts as Move to section: by id, by name or threads, unpinni
   expect((await store.getReview("pr-1"))?.pinnedAt).toBeNull();
   expect(await cli("move", "pr-1", "threads")).toMatchObject({ exitCode: 0, stdout: "Review web#1 (pr-1) moved to Threads." });
   expect((await cli("list")).stdout.split("\n").find((line) => line.includes(" pr-1 "))).toMatch(/ · in Threads$/);
+  // Pinned, BB shows it in Pinned only, so the list doesn't name its section; --clear unpins it too.
+  expect(await cli("pin", "pr-1")).toMatchObject({ exitCode: 0 });
+  expect((await cli("list")).stdout.split("\n").find((line) => line.includes(" pr-1 "))).toMatch(/ · pinned$/);
   expect(JSON.parse((await cli("move", "pr-1", "--clear", "--json")).stdout)).toMatchObject({ ok: true, sectionId: null, alreadyThere: false });
-  expect((await store.getReview("pr-1"))?.sectionId).toBeNull();
+  expect(await store.getReview("pr-1")).toMatchObject({ sectionId: null, pinnedAt: null });
   // Sections it can't tell, as bb's own --json gives errors.
   expect(JSON.parse((await cli("move", "pr-1", "Nope", "--json")).stdout)).toEqual({ ok: false, error: { code: "not_found", message: "No section Nope. Sections: \"Later\" (sec_later), \"Twice\" (sec_a), \"Twice\" (sec_b), threads." } });
   expect(JSON.parse((await cli("move", "pr-1", "Twice", "--json")).stdout)).toMatchObject({ ok: false, error: { code: "ambiguous", message: expect.stringContaining("sec_a, sec_b") } });
   expect(JSON.parse((await cli("move", "nope", "Later", "--json")).stdout)).toMatchObject({ ok: false, error: { code: "not_found", message: expect.stringContaining("bb review list") } });
   expect(await cli("move", "pr-1")).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("usage: bb review move <review>") });
   expect(JSON.parse((await cli("move", "pr-1", "Later", "--clear", "--json")).stdout)).toMatchObject({ ok: false, error: { code: "usage" } });
+  // BB's sections can't be read: an error as --json promises, nothing moved.
+  sections.down = true;
+  expect(JSON.parse((await cli("move", "pr-1", "Later", "--json")).stdout)).toEqual({ ok: false, error: { code: "unavailable", message: "Couldn't read BB's sections: Error: BB unreachable" } });
+  expect((await store.getReview("pr-1"))?.sectionId).toBeNull();
+  sections.down = false;
   // Not for a review in Archive.
   await store.setLifecycle("pr-2", { prState: "CLOSED" });
   expect(JSON.parse((await cli("move", "pr-2", "Later", "--json")).stdout)).toEqual({ ok: false, error: { code: "archived", message: "Review web#1 (pr-2) is in Archive (Closed), so it can't be moved." } });
   expect((await store.getReview("pr-2"))?.sectionId).toBeUndefined();
-  expect((await cli("move", "--help")).stdout).toContain("--clear puts it back");
-  expect((await cli("--help")).stdout).toContain("bb review move <review> <section> | --clear [--json]");
+  expect((await cli("move", "--help")).stdout).toContain("--clear takes it out of its section");
+  expect((await cli("--help")).stdout).toContain("bb review move <review> <section>|--clear [--json]");
   // A review's own agent doesn't.
   expect(await harness.behavior.runCli(["move", "pr-2", "Later"], { threadId: "assistant-pr-1", projectId: "p1" })).toMatchObject({ exitCode: 2, stderr: "A review's own agent can't move reviews." });
 });

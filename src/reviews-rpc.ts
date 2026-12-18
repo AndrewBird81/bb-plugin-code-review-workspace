@@ -51,7 +51,7 @@ export const MOVE_USAGE = [
   "       bb review move <review> --clear [--json]",
   "",
   "Moves a review into one of BB's thread-list sections, by its id or exact name, or into Threads, as Move to section ›",
-  "does; a pinned review leaves Pinned, as a thread BB moves does. --clear puts it back where it goes by itself.",
+  "does. --clear takes it out of its section, back to its default group. Either one unpins a pinned review, as BB does a thread.",
   "A review is its key, its id (web#12, api:feat), or its PR's link or owner/repo#n: bb review list shows them, and",
   "which section each is in (sectionId). A review in Archive can't be moved. BB's list shows sections only when it",
   "isn't organized by project or machine.",
@@ -437,7 +437,9 @@ export function register(deps: ServeDeps) {
     let sectionName = "its own place";
     if (target === "threads") [sectionId, sectionName] = ["threads", "Threads"];
     else if (target !== undefined) {
-      const sections = await bb.sdk.threadSections.list();
+      let sections: Awaited<ReturnType<typeof bb.sdk.threadSections.list>>;
+      try { sections = await bb.sdk.threadSections.list(); }
+      catch (error) { return fail("unavailable", `Couldn't read BB's sections: ${String(error)}`); }
       const byId = sections.find((section) => section.id === target);
       const byName = byId ? [byId] : sections.filter((section) => section.name === target);
       const known = [...sections.map((section) => `${JSON.stringify(section.name)} (${section.id})`), "threads"].join(", ");
@@ -480,7 +482,7 @@ export function register(deps: ServeDeps) {
       if (!(await store.getPreferences()).preferences.knobs.reviewCommandInThreads) return runReviewCommand(deps, ["list", ...args], ctx, ownReview);
       if (ownReview !== undefined) return { exitCode: 2, stderr: NOT_LISTED };
       const agents = new Map((await store.listAssistantThreads()).map(({ targetKey, threadId }) => [targetKey, threadId]));
-      // Sections' names for the list's "· in <section>", read only when one is in a section; without them it gives their ids.
+      // Section names for the list's "· in <section>", read only when a review is in a BB section; if reading them fails, the list shows section ids.
       const reviews = await listed();
       const sections = reviews.some((review) => review.sectionId && review.sectionId !== "threads") ? await (async () => bb.sdk.threadSections.list())().catch(() => []) : [];
       return runListCommand(reviews, args, agents, new Map(sections.map((section) => [section.id, section.name])));

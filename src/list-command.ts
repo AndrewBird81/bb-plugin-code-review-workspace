@@ -56,5 +56,5 @@ export function runListCommand(reviews: ReviewItem[], argv: string[], agents: Re
   if (json) return { exitCode: 0, stdout: JSON.stringify({ reviews: rows.map((row) => ({ ...row, agentThreadId: agents.get(row.key) ?? null, mainThreadId: mains.get(row.key) ?? null, pinnedAt: pins.get(row.key) ?? null, sectionId: placed.get(row.key) ?? null })) }, null, 2) };
   if (!rows.length) return { exitCode: 0, stdout: "No reviews yet. Start one with `bb review <pr-url | git-ref>`." };
   // A PR's title is its author's words, quoted so an agent reads it as data, whatever it says; the name too.
-  return { exitCode: 0, stdout: rows.map((row) => `${row.id}  ${row.key}  ${JSON.stringify(row.title)}${row.name ? ` named ${JSON.stringify(row.name)}` : ""} · ${row.whoseTurn} (${row.turn}) · ${row.status}${pins.get(row.key) ? " · pinned" : ""}${placed.get(row.key) ? ` · in ${sectionName(placed.get(row.key)!)}` : ""}`).join("\n") };
+  return { exitCode: 0, stdout: rows.map((row) => `${row.id}  ${row.key}  ${JSON.stringify(row.title)}${row.name ? ` named ${JSON.stringify(row.name)}` : ""} · ${row.whoseTurn} (${row.turn}) · ${row.status}${pins.get(row.key) ? " · pinned" : placed.get(row.key) ? ` · in ${sectionName(placed.get(row.key)!)}` : ""}`).join("\n") };
 }
