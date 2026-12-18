@@ -85,6 +85,7 @@ export const SUBCOMMANDS: PluginCliCommandInfo[] = [
   { name: "list", summary: "List your reviews, in Needs review's order, with whose turn it is", usage: "bb review list [--json]" },
   { name: "pin", summary: "Pin a review in BB's thread list, after your pinned threads, as bb thread pin does a thread", usage: "bb review pin <review> [--json]" },
   { name: "unpin", summary: "Unpin a review from BB's thread list, as bb thread unpin does a thread", usage: "bb review unpin <review> [--json]" },
+  { name: "move", summary: "Move a review into a BB thread-list section, or Threads, as Move to section does; --clear puts it back", usage: "bb review move <review> <section-id | section-name | threads> | --clear [--json]" },
   { name: "ask", summary: "Send a message to a review's agent, relayed from this thread, starting the agent if needed", usage: "bb review ask <review> <text>" },
   { name: "approve", summary: "Line PRs' approvals up in Needs review for the reviewer's click; never posts", usage: "bb review approve <review…> [--body <text>]" },
   { name: "report", summary: "Say what you did with a comment the reviewer sent you, done or declined, or which commit Push pushes", usage: "bb review report <id> done|declined [--note <text>] [--commit <sha>] | --commit <sha>" },
